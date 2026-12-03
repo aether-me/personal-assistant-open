@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forecastDays, applyMovement, nextThreshold } from '../tgcloud/lib/inventory.js';
+import { forecastDays, applyMovement, nextThreshold, validateStockInput } from '../tgcloud/lib/inventory.js';
 import { canAccess, requireActor } from '../tgcloud/lib/access.js';
 
 test('forecast handles empty stock and unknown consumption', () => {
@@ -34,4 +34,22 @@ test('actor identity and workspace membership are server-scoped', () => {
   assert.equal(canAccess({ actorId: 101, membership: member, workspaceId: 1, action: 'write' }), false);
   assert.equal(canAccess({ actorId: 202, membership: member, workspaceId: 1, action: 'read' }), false);
   assert.equal(canAccess({ actorId: 101, membership: member, workspaceId: 2, action: 'read' }), false);
+});
+
+test('stock inputs are normalized and invalid quantities rejected', () => {
+  assert.deepEqual(validateStockInput({ name: '  Корм  ', category: 'Корм', quantity: 120, dailyUse: 10 }),
+    { name: 'Корм', category: 'Корм', quantity: 120, dailyUse: 10 });
+  assert.throws(() => validateStockInput({ name: ' ', category: 'Корм', quantity: 1, dailyUse: 1 }), RangeError);
+  assert.throws(() => validateStockInput({ name: 'Корм', category: 'Корм', quantity: 1.5, dailyUse: 1 }), RangeError);
+  assert.throws(() => validateStockInput({ name: 'Корм', category: 'Корм', quantity: 1, dailyUse: -1 }), RangeError);
+});
+
+test('roles cannot escalate through a client-supplied workspace id', () => {
+  const member = { userId: 101, workspaceId: 7, role: 'member', canRead: 1, canWrite: 0 };
+  assert.equal(canAccess({ actorId: 101, membership: member, workspaceId: 7, action: 'read' }), true);
+  assert.equal(canAccess({ actorId: 101, membership: member, workspaceId: 7, action: 'write' }), false);
+  assert.equal(canAccess({ actorId: 202, membership: member, workspaceId: 7, action: 'read' }), false);
+  assert.equal(canAccess({ actorId: 101, membership: member, workspaceId: 8, action: 'read' }), false);
+  assert.equal(canAccess({ actorId: 101, membership: { ...member, role: 'unknown' }, workspaceId: 7, action: 'read' }), false);
+  assert.equal(canAccess({ actorId: 101, membership: { ...member, role: 'owner' }, workspaceId: 7, action: 'write' }), true);
 });

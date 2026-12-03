@@ -17,6 +17,7 @@ export const workspaces = table('workspaces', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   ownerId: integer('owner_id').notNull(),
   kind: text('kind').notNull(),
+  personalKey: text('personal_key').unique(),
   name: text('name').notNull(),
   createdAt: integer('created_at').notNull().default(sql`(unixepoch())`),
 }, t => ({ ownerIndex: index('idx_workspaces_owner').on(t.ownerId) }));
@@ -26,6 +27,8 @@ export const members = table('members', {
   workspaceId: integer('workspace_id').notNull(),
   userId: integer('user_id').notNull(),
   role: text('role').notNull(),
+  canRead: integer('can_read').notNull().default(1),
+  canWrite: integer('can_write').notNull().default(1),
 }, t => ({
   membership: unique('uq_members_workspace_user').on(t.workspaceId, t.userId),
   userIndex: index('idx_members_user').on(t.userId),

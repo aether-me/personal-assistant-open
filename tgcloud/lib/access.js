@@ -13,6 +13,6 @@ export function canAccess({ actorId, membership, workspaceId, action }) {
   if (!membership || membership.userId !== actorId || membership.workspaceId !== workspaceId) return false;
   if (membership.role === 'owner' || membership.role === 'admin') return true;
   if (membership.role !== 'member') return false;
-  return action === 'read' ? membership.canRead === true :
-    action === 'write' ? membership.canWrite === true : false;
+  return action === 'read' ? membership.canRead === true || membership.canRead === 1 :
+    action === 'write' ? membership.canWrite === true || membership.canWrite === 1 : false;
 }

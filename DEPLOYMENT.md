@@ -1,5 +1,7 @@
 # Развёртывание
 
+Для тестового бота предусмотрен ручной GitHub Actions workflow `Deploy test bot`. В GitHub Environment `telegram-test` нужно сохранить секрет `TGCLOUD_TOKEN`, полученный в BotFather → тестовый бот → Serverless → CLI Access. Не записывайте его в репозиторий и не присылайте в чат. Workflow устанавливает официальный CLI 0.2.0, запускает тесты и build, затем `push` и только безопасные миграции `migrate --safe`. Его запуск следует проверять по логам Actions и реальному открытию Mini App. Локально аналогичный путь: `npm install -D @tgcloud/cli@0.2.0`, `npx tgcloud login`, `npm run deploy`, `npx tgcloud migrate --safe` из корня проекта.
+
 Проект размещается в Telegram Serverless. Для тестовой установки создать **нового** бота через BotFather, включить Serverless и получить отдельный CLI Access token. Старый токен Personal Assistant не использовать. Node.js 18+ нужен для локального CLI и тестов; облачные модули работают в V8 без Node API. CLI credentials в `.tgcloud/` исключены из Git, в CI использовать секрет `TGCLOUD_TOKEN`. Источник: https://core.telegram.org/bots/serverless/ .
 
 Рабочий порядок после получения тестового доступа: `npm test`, `npm run build`, `npx tgcloud login` (интерактивно), `npx tgcloud status`, `npx tgcloud push`, `npx tgcloud migrate --dry-run`, затем миграция тестовой базы и пробный вызов. Сначала проверить актуальный синтаксис CLI на установленной версии; `push` не выполняет миграцию. `/start` и Mini App проверяются в Telegram. Не публиковать production-бота и не подключать пользователей на стадии прототипа.

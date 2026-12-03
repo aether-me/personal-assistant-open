@@ -1,5 +1,14 @@
 export const DEFAULT_THRESHOLDS = Object.freeze([7, 3, 1]);
 
+export function validateStockInput(input) {
+  if (!input || typeof input !== 'object') throw new TypeError('Stock is required');
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  const category = typeof input.category === 'string' ? input.category.trim() : '';
+  if (!name || name.length > 100 || !category || category.length > 40) throw new RangeError('Invalid stock name or category');
+  assertStock(input);
+  return { name, category, quantity: input.quantity, dailyUse: input.dailyUse };
+}
+
 export function assertStock(input) {
   if (!input || typeof input !== 'object') throw new TypeError('Stock is required');
   for (const field of ['quantity', 'dailyUse']) {
