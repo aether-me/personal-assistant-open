@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.tgcloud/
+node_modules/
+.npm-cache/
+coverage/
+dist/
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.zip
+.DS_Store
+Thumbs.db
+
