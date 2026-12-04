@@ -13,3 +13,6 @@ jobs:
           node-version: '22'
       - run: npm test
       - run: npm run build
+      - run: npm install --no-save @tgcloud/cli@0.2.0
+      - run: npx tgcloud status
+
