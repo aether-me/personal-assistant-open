@@ -40,7 +40,8 @@ export default async function (input, ctx) {
   } else {
     let data;
     try { data = validateStockInput(input.stock); } catch { throw new EndpointError('Invalid stock'); }
-    change = { ...data, version: sql`${stocks.version} + 1` };
+    change = { ...data, cycle: sql`CASE WHEN ${data.quantity} > ${stocks.quantity} THEN ${stocks.cycle} + 1 ELSE ${stocks.cycle} END`,
+      version: sql`${stocks.version} + 1` };
   }
   const [row] = await db.update(stocks).set(change).where(scope).returning().run();
   if (!row) throw new EndpointError('Stock changed or unavailable');
