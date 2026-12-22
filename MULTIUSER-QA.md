@@ -8,3 +8,15 @@ Official sources: https://core.telegram.org/bots/serverless (runtime and task se
 Metrics are function-call timings inside the actual Telegram runtime (not HTTP/Mini App RTT). SQL counters include business queries, integrity assertions and supporting reads within batches. Counts include expected denials; browser-side search is represented by filtering a scoped list, not a physical Telegram client. Real-account delivery had been proven in Alpha 0.1.1; synthetic recipients will not be contacted. Real first login, invitation/acceptance by independently authenticated accounts, shared notifications and mobile client UX remain separate user acceptance.
 
 First live run 51087558290: observed a 3,001 ms wall timer termination for a combined five-user task, after creating 5 users and 6 spaces. Cleanup confirmed all 11 fixture categories at zero and revision 6 unchanged. Split workload into two small CLI invocations per batch; this is a measured task limit, not a user concurrency quota.
+
+## First completed cohorts and stopped scale attempt
+[Run 51087934509](https://github.com/aether-me/personal-assistant-open/actions/runs/51087934509): 10 and 50 cohorts passed with exact cleanup and pre/post aggregate counts unchanged. The attempted 100-user cohort stopped safely after 30 actors (36 spaces): one shared phase took 2,844 ms, exceeding the intentionally conservative 2,800 ms gate. All 30 actors and their 36 spaces were removed. The operation outlier was 2,212 ms; cause not isolated. No unauthorized action succeeded in the completed phases. Keep the same gate; split invitation/role setup from concurrent work. [100-only retry](https://github.com/aether-me/personal-assistant-open/actions/runs/51088786803).
+
+| Cohort | Completed actors | Operations | Expected denials | Explicit parallel calls | State checks | SQL calls in batch phases | p50/p95/max (ms) | Cleanup |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| 10 | 10 | 329 | 33 | 26 | 59 | 922 | 17/52/76 | zero |
+| 50 | 50 | 1641 | 161 | 130 | 291 | 4610 | 17/53/1195 | zero |
+| 100 first attempt | 30 | 984 | 96 | 78 | 174 | 2766 | 17/54/2212 | zero |
+
+## Real account acceptance (2 or 3 people)
+A and B open @Open_PersonalAssistant_Bot and /start; verify both have independent personal spaces. A creates a shared space and sends a fresh invite to B, who explicitly confirms. Both switch into it, add/edit common inventory and create shared notes/reminders; C independently verifies no shared access. A excludes B and checks he cannot see or change shared data even from an old UI. With explicit user consent schedule a shared test reminder and confirm both Telegram chats receive exactly one message. No synthetic account can establish this client-side result; the previous real personal notification acceptance is [documented here](https://github.com/aether-me/personal-assistant-open/actions/runs/51085329250).
