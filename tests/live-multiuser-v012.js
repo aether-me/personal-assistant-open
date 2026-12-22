@@ -83,7 +83,7 @@ export default async function(input){
   assert(due===0&&deliveries===0,'no fake notification delivery');
   console.log('QA_COHORT '+JSON.stringify({cohort:p.cohort,...t,crossGroupDenials:1,due,deliveries}));return;
  }
- assert(action==='batch'&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
+ assert(['personal','shared'].includes(action)&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
  const ids=Array.from({length:5},(_,i)=>p.lo+input.offset+i);
  const times=[],by={},started=Date.now();let ok=0,denied=0,concurrent=0,integrity=0;
  const record=(name,ms)=>{times.push(ms);by[name]=(by[name]||0)+1;};
@@ -117,8 +117,18 @@ export default async function(input){
   assert((await R(a,{action:'list',workspaceId:w})).items.length===2,'reminder lifecycle');integrity++;
   return {a,w,s,n,r};
  };
- const profiles=[];for(const a of ids)profiles.push(await profile(a)); // sequential actor setup
- const [A,B,C,D,E]=ids,[pa,pb]=profiles;
+ function report(){times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,phase:action,users:action==='personal'?5:0,shared:action==='shared'?1:0,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));}
+ if(action==='personal'){
+  // Two independent actor workflows at a time, never more than two on this phase.
+  for(let i=0;i<ids.length;i+=2)await Promise.all(ids.slice(i,i+2).map(profile));
+  report();return;
+ }
+ const [A,B,C,D,E]=ids;
+ async function existing(a){const w=(await one("SELECT id FROM workspaces WHERE owner_id=:a AND kind='personal'",{a})).id;
+ const s=(await one('SELECT id FROM stocks WHERE workspace_id=:w AND deleted_at IS NULL',{w})).id;
+ const n=(await one('SELECT id FROM notes WHERE workspace_id=:w AND deleted_at IS NULL',{w})).id;
+ const r=(await one("SELECT id FROM reminders WHERE workspace_id=:w AND status='pending' AND deleted_at IS NULL",{w})).id;return {a,w,s,n,r};}
+ const pa=await existing(A),pb=await existing(B);
  await deny('isolation',()=>stockAction(B,{action:'list',workspaceId:pa.w}),()=>balance(pa.w,pa.s));
  await deny('isolation',()=>contentAction('notes',B,{action:'update',workspaceId:pa.w,id:pa.n,version:2,title:'bad',body:''}),()=>row('notes',pa.n));
  await deny('isolation',()=>contentAction('reminders',B,{action:'delete',workspaceId:pa.w,id:pa.r,version:2}),()=>row('reminders',pa.r));
@@ -162,6 +172,5 @@ export default async function(input){
  await W(winner,{action:'leave',workspaceId:w});
  await deny('isolation',()=>contentAction('notes',winner,{action:'list',workspaceId:w}),memberState);
  assert((await balance(w,s)).balance===50,'final balance');integrity++;
- times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];
- console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,users:5,shared:1,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));
+ report();
 }
