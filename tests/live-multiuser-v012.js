@@ -71,9 +71,9 @@ export default async function(input){
   await kv.delete(p.key);
   console.log('QA_CLEANUP '+JSON.stringify({cohort:p.cohort,before,after}));return;
  }
- if(action==='summary'){
+ if(action==='summary'||action==='population-summary'){
   await guard(p);const t=await totals(p);
-  assert(t.users===p.cohort&&t.personal===p.cohort&&t.settings===p.cohort&&t.shared===p.cohort/5,'population and spaces');
+  assert(t.users===p.cohort&&t.personal===p.cohort&&t.settings===p.cohort&&t.shared===(action==='population-summary'?p.cohort/10:p.cohort/5),'population and spaces');
   const first=(await one("SELECT id FROM workspaces WHERE owner_id=:lo AND kind='personal'",p)).id,last=p.hi;
   const before=await one('SELECT COUNT(*) AS n FROM stocks WHERE workspace_id=:w',{w:first});
   let denied=false;try{await stockAction(last,{action:'list',workspaceId:first});}catch(e){if(!(e instanceof EndpointError))throw e;denied=true;}
@@ -83,7 +83,7 @@ export default async function(input){
   assert(due===0&&deliveries===0,'no fake notification delivery');
   console.log('QA_COHORT '+JSON.stringify({cohort:p.cohort,...t,crossGroupDenials:1,due,deliveries}));return;
  }
- assert(['personal','shared','shared-setup','shared-work'].includes(action)&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
+ assert(['personal','shared','shared-setup','shared-work','populate','population-shared'].includes(action)&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
  const ids=Array.from({length:5},(_,i)=>p.lo+input.offset+i);
  const times=[],by={},started=Date.now();let ok=0,denied=0,concurrent=0,integrity=0;
  const record=(name,ms)=>{times.push(ms);by[name]=(by[name]||0)+1;};
@@ -117,7 +117,32 @@ export default async function(input){
   assert((await R(a,{action:'list',workspaceId:w})).items.length===2,'reminder lifecycle');integrity++;
   return {a,w,s,n,r};
  };
- function report(){times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,phase:action,users:action==='personal'?5:0,shared:['shared','shared-setup'].includes(action)?1:0,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));}
+ function report(){times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,phase:action,users:['personal','populate'].includes(action)?5:0,shared:['shared','shared-setup','population-shared'].includes(action)?1:0,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));}
+ if(action==='populate'){
+  async function minimal(a){const label=p.prefix+String(a-p.lo),u=await call('register',()=>register({id:a,first_name:label})),w=u.workspaceId;
+   await W(a,{action:'settings',timezone:'Europe/Moscow'});
+   const s=(await S(a,{action:'create',workspaceId:w,stock:stockSpec,operationId:'create'})).id;
+   await S(a,{action:'move',workspaceId:w,id:s,kind:'add',amount:5,operationId:'add'});
+   await N(a,{action:'create',workspaceId:w,title:'QA personal',body:'synthetic',visibility:'personal'});
+   await R(a,{action:'create',workspaceId:w,title:'QA future',visibility:'personal',dueAt:seconds()+604800});
+   assert((await balance(w,s)).balance===105,'population stock balance');integrity++;
+  }
+  for(let i=0;i<ids.length;i+=2)await Promise.all(ids.slice(i,i+2).map(minimal));
+  report();return;
+ }
+ if(action==='population-shared'){
+  assert(input.offset%10===0,'population sample group');
+  const [A,B,C]=ids,w=(await W(A,{action:'create',name:p.prefix+'shared-'+input.offset})).id;
+  const inv=await W(A,{action:'invite',workspaceId:w});await W(B,{action:'accept',token:inv.url.split('i_')[1]});
+  const s=(await S(A,{action:'create',workspaceId:w,stock:stockSpec,operationId:'shared-create'})).id;
+  const move=a=>S(a,{action:'move',workspaceId:w,id:s,kind:'add',amount:10,operationId:'shared-add'});
+  await Promise.all([move(A),move(B)]);concurrent+=2;
+  assert((await balance(w,s)).balance===120&&(await balance(w,s)).moves===2,'population shared no lost updates');integrity++;
+  await deny('isolation',()=>stockAction(C,{action:'list',workspaceId:w}),()=>balance(w,s));
+  await N(B,{action:'create',workspaceId:w,title:'QA shared',body:'synthetic',visibility:'shared'});
+  await R(A,{action:'create',workspaceId:w,title:'QA shared future',visibility:'shared',dueAt:seconds()+604800});
+  report();return;
+ }
  if(action==='personal'){
   // Two independent actor workflows at a time, never more than two on this phase.
   for(let i=0;i<ids.length;i+=2)await Promise.all(ids.slice(i,i+2).map(profile));

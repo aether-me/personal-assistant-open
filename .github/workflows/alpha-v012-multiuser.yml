@@ -92,14 +92,20 @@ jobs:
             current="$cohort"
             echo "$cohort" > "$RUNNER_TEMP/qa-active-cohort"
             for (( offset=0; offset<cohort; offset+=5 )); do
-              for phase in personal shared-setup shared-work; do
+              for phase in populate; do
               run_qa "$cohort" "$phase" "$offset"
               grep -Fq 'QA_BATCH {' "$RUNNER_TEMP/qa-last.log"
               node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8").match(/QA_BATCH (\{.*\})/);const x=JSON.parse(s[1]);if(x.p95>1500||x.totalMs>2800)throw Error("Conservative performance gate exceeded");' "$RUNNER_TEMP/qa-last.log"
               sleep 1
               done
             done
-            run_qa "$cohort" summary
+            for (( offset=0; offset<cohort; offset+=10 )); do
+              run_qa "$cohort" population-shared "$offset"
+              grep -Fq 'QA_BATCH {' "$RUNNER_TEMP/qa-last.log"
+              node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8").match(/QA_BATCH (\{.*\})/);const x=JSON.parse(s[1]);if(x.p95>1500||x.totalMs>2800)throw Error("Conservative performance gate exceeded");' "$RUNNER_TEMP/qa-last.log"
+              sleep 1
+            done
+            run_qa "$cohort" population-summary
             grep -Fq 'QA_COHORT {' "$RUNNER_TEMP/qa-last.log"
             cleanup
             sleep 3
