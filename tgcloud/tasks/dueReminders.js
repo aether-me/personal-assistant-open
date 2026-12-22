@@ -1,4 +1,4 @@
-import { api,kv } from 'sdk';
+import { api,kv,BotApiError } from 'sdk';
 import { all,one,write,seconds } from '../lib/storage.js';
 import { access } from '../lib/workspaces.js';
 // Claim before calling Telegram. Never retry an ambiguous delivery automatically.
@@ -12,7 +12,7 @@ export default async function(_input,ctx){
  const current=await one("SELECT title FROM reminders WHERE id=:id AND workspace_id=:w AND version=:version AND status='pending' AND deleted_at IS NULL AND (visibility='shared' OR author_id=:actor) AND "+access(),p);
  if(!current){await write("UPDATE notification_deliveries SET status='cancelled' WHERE reminder_id=:id AND recipient_id=:actor AND version=:version",p);continue;}
  try{const msg=await api.sendMessage({chat_id:row.recipient,text:'Напоминание: '+current.title});await write("UPDATE notification_deliveries SET status='sent',message_id=:message WHERE reminder_id=:id AND recipient_id=:actor AND version=:version",{...p,message:msg.message_id});}
- catch{await write("UPDATE notification_deliveries SET status='unknown' WHERE reminder_id=:id AND recipient_id=:actor AND version=:version",p);}
+ catch(e){const status=e instanceof BotApiError&&[400,401,403,404,429].includes(e.code)?'failed':'unknown';await write("UPDATE notification_deliveries SET status=:delivery WHERE reminder_id=:id AND recipient_id=:actor AND version=:version",{...p,delivery:status});}
  }
  if(ctx?.task?.schedule?.name==='due-reminders')await kv.set('pa:reminders:heartbeat',{scheduledAt:ctx.task.schedule.time,completedAt:seconds(),candidates:due.length});
 }
