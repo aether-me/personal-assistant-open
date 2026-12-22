@@ -1,0 +1,58 @@
+name: Alpha scheduler and security verification
+on:
+  push:
+    branches: [alpha/v0.1.0]
+    paths:
+      - '.github/workflows/alpha-postflight.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud-alpha" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Publish only security and scheduler diagnostics modules
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/fetch.log"
+          grep -F '17 modules (revision 2)' "$RUNNER_TEMP/fetch.log"
+          "$CLI" --no-pager migrate --dry-run | tee "$RUNNER_TEMP/schema.log"
+          if grep -qi 'out of sync' "$RUNNER_TEMP/schema.log"; then exit 1; fi
+          "$CLI" --no-pager push tgcloud/lib/workspaces.js tgcloud/tasks/dueReminders.js tgcloud/tasks/releaseProbe.js
+          "$CLI" --no-pager tasks
+      - name: Confirm scheduler actually executes on Telegram
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          for attempt in 1 2 3 4; do
+            "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/heartbeat.log"
+            if grep -Eq '"heartbeat":\{"scheduledAt":[0-9]+,"completedAt":[0-9]+' "$RUNNER_TEMP/heartbeat.log"; then
+              echo 'LIVE_CRON_HEARTBEAT_PASS'
+              exit 0
+            fi
+            sleep 35
+          done
+          echo 'No scheduled execution heartbeat observed'
+          exit 1

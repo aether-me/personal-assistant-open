@@ -12,7 +12,8 @@ const table=(name,cols,extra)=>{sqlDb.exec('CREATE TABLE '+name+'('+Object.value
 const db={async all(q,p){return sqlDb.prepare(q).all(p);},async get(q,p){return sqlDb.prepare(q).get(p);},async run(q,p){const st=sqlDb.prepare(q);if(/RETURNING/i.test(q)){const rows=st.all(p);return {rows,rowsAffected:rows.length};}const r=st.run(p);return {rows:[],rowsAffected:Number(r.changes)};}};
 class EndpointError extends Error{}
 const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){sent.push(p);return {message_id:sent.length};}};
-const sdk=new SyntheticModule(['db','EndpointError','api'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('api',api);},{identifier:'sdk'});
+const memory=new Map();const kv={async set(k,v){memory.set(k,v);},async get(k){return memory.get(k)??null;}};const cache={async incr(k,d){const v=(memory.get(k)||0)+d;memory.set(k,v);return v;}};
+const sdk=new SyntheticModule(['db','EndpointError','api','kv','cache'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('api',api);this.setExport('kv',kv);this.setExport('cache',cache);},{identifier:'sdk'});
 const exportsDb={table,integer:n=>column(n,'INTEGER'),text:n=>column(n,'TEXT'),unique,index,sql};
 const sdkDb=new SyntheticModule(Object.keys(exportsDb),function(){for(const [k,v] of Object.entries(exportsDb))this.setExport(k,v);},{identifier:'sdk/db'});
 const modules=new Map();
@@ -55,4 +56,27 @@ test('three users, shared invite, permissions, inventory ledger, notes, reminder
  const expired=await call(workspace,A,{action:'invite',workspaceId:w});sqlDb.prepare('UPDATE workspace_invitations SET expires_at=1 WHERE id=?').run(expired.id);
  await assert.rejects(call(workspace,C,{action:'accept',token:expired.url.split('i_')[1]}),EndpointError);
  await call(workspace,A,{action:'remove',workspaceId:w,userId:B});await assert.rejects(call(notes,B,{action:'list',workspaceId:w}),EndpointError);
+});
+
+test('bot start registers actor, opens app; settings, role transfer, note and reminder lifecycle',async()=>{
+ const A=401,B=402;
+ const handler=await load('../tgcloud/handlers/message.js');
+ const before=sent.length;await handler({chat:{id:A,type:'private'},from:{id:A,first_name:'Test'},text:'/start'});
+ assert.equal(sent.length,before+1);assert.equal(sent.at(-1).reply_markup.inline_keyboard[0][0].web_app.url,'https://app9224565110.tgcloud.ai/');
+ await workspace({},ctx(B));const w=(await call(workspace,A,{action:'create',name:'Shared2'})).id;
+ const inv=await call(workspace,A,{action:'invite',workspaceId:w});await call(workspace,B,{action:'accept',token:inv.url.split('i_')[1]});
+ await call(workspace,A,{action:'role',workspaceId:w,userId:B,role:'admin'});await call(workspace,B,{action:'rename',workspaceId:w,name:'New name'});
+ await call(workspace,A,{action:'transfer',workspaceId:w,userId:B});
+ await assert.rejects(call(workspace,A,{action:'delete',workspaceId:w}),EndpointError);
+ await call(workspace,A,{action:'settings',timezone:'Europe/Moscow'});assert.equal((await call(workspace,A,{action:'list'})).settings.timezone,'Europe/Moscow');
+ const n=await call(notes,A,{action:'create',workspaceId:w,visibility:'personal',title:'Private',body:'Body'});
+ const row=(await call(notes,A,{action:'list',workspaceId:w})).items.find(x=>x.id===n.id);
+ await assert.rejects(call(notes,B,{action:'delete',workspaceId:w,id:row.id,version:row.version}),EndpointError);
+ await call(notes,A,{action:'update',workspaceId:w,id:row.id,version:row.version,title:'Edited',body:'Changed'});
+ const r=await call(reminders,A,{action:'create',workspaceId:w,visibility:'personal',title:'Future',dueAt:Math.floor(Date.now()/1000)+3600});
+ const rr=(await call(reminders,A,{action:'list',workspaceId:w})).items.find(x=>x.id===r.id);
+ await call(reminders,A,{action:'update',workspaceId:w,id:rr.id,version:rr.version,title:'Moved',dueAt:Math.floor(Date.now()/1000)+7200});
+ const moved=(await call(reminders,A,{action:'list',workspaceId:w})).items.find(x=>x.id===r.id);assert.equal(moved.version,2);
+ await call(reminders,A,{action:'complete',workspaceId:w,id:moved.id,version:moved.version});
+ await task({}, {task:{schedule:{name:'due-reminders',time:12345}}});assert.equal((await kv.get('pa:reminders:heartbeat')).scheduledAt,12345);
 });

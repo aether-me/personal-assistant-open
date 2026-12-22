@@ -1,4 +1,4 @@
-import { api } from 'sdk';
+import { api,cache } from 'sdk';
 import { invitationDigest } from './invitationDigest.js';
 import { all,one,write,fail,changed,id,str,profile,seconds } from './storage.js';
 export async function register(user){
@@ -20,6 +20,7 @@ export function access(mode='read',space=':w',actor=':actor'){
 export async function scope(actor,w,mode='read'){id(w);if(!await one('SELECT id FROM workspaces WHERE id=:w AND '+access(mode),{actor,w}))fail('Access denied');}
 export async function spaces(actor){return all("SELECT w.id,w.name,w.kind,CASE WHEN w.owner_id=:actor THEN 'owner' WHEN m.role='owner' THEN 'member' ELSE m.role END AS role FROM workspaces w LEFT JOIN members m ON m.workspace_id=w.id AND m.user_id=:actor AND m.revoked_at IS NULL WHERE w.deleted_at IS NULL AND (w.owner_id=:actor OR (w.kind='shared' AND m.id IS NOT NULL AND m.can_read=1)) ORDER BY w.kind,w.id",{actor});}
 export async function accept(actor,token){
+ if(await cache.incr('invite-attempt:'+actor,1,{ttl:60})>20)fail('Too many invitation attempts');
  if(!/^[a-f0-9]{48}$/.test(token))fail('Invalid invitation');
  // The unique member invite_token consumes a token in the same statement as membership creation.
  const r=await write("INSERT INTO members(workspace_id,user_id,role,invite_token) SELECT i.workspace_id,:actor,'member',i.token FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.kind='shared' AND w.deleted_at IS NULL WHERE i.token=:token AND i.revoked_at IS NULL AND i.expires_at>:now AND "+access('manage','i.workspace_id','i.created_by')+" AND NOT EXISTS(SELECT 1 FROM members used WHERE used.invite_token=i.token) ON CONFLICT(workspace_id,user_id) DO NOTHING",{actor,token:invitationDigest(token),now:seconds()});
