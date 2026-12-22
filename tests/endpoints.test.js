@@ -80,3 +80,25 @@ test('bot start registers actor, opens app; settings, role transfer, note and re
  await call(reminders,A,{action:'complete',workspaceId:w,id:moved.id,version:moved.version});
  await task({}, {task:{schedule:{name:'due-reminders',time:12345}}});assert.equal((await kv.get('pa:reminders:heartbeat')).scheduledAt,12345);
 });
+
+test('decimal-string platform context registers, reopens and authorizes every protected business endpoint',async()=>{
+ const A=501,B=502, aCtx=ctx(String(A),String(Math.floor(Date.now()/1000)));
+ const a=await workspace({},aCtx);assert.equal(a.user.telegram_id,A);
+ assert.equal((await workspace({},ctx(A))).workspaceId,a.workspaceId);
+ const shared=(await workspace({action:'create',name:'Auth shared'},aCtx)).id;
+ await workspace({action:'switch',workspaceId:shared},aCtx);
+ assert.equal((await workspace({action:'list'},aCtx)).settings.active_workspace,shared);
+ assert.deepEqual((await inventory({action:'list',workspaceId:shared},aCtx)).stocks,[]);
+ await notes({action:'create',workspaceId:shared,title:'Auth note',body:'Body',visibility:'personal'},aCtx);
+ await reminders({action:'create',workspaceId:shared,title:'Auth reminder',visibility:'personal',dueAt:Math.floor(Date.now()/1000)+3600},aCtx);
+ assert.equal((await notes({action:'list',workspaceId:shared},aCtx)).items.length,1);
+ assert.equal((await reminders({action:'list',workspaceId:shared},aCtx)).items.length,1);
+ for(const fn of [workspace,inventory,notes,reminders]) {
+  await assert.rejects(fn({workspaceId:shared,telegramId:A},{}),EndpointError);
+  await assert.rejects(fn({workspaceId:shared},ctx(A,1)),EndpointError);
+ }
+ await workspace({},ctx(B));await assert.rejects(inventory({action:'list',workspaceId:shared},ctx(B)),EndpointError);
+ const health=await load('../tgcloud/endpoints/health.js');
+ assert.equal((await health({},aCtx)).telegramId,A);
+ await assert.rejects(health({},{}),EndpointError);
+});

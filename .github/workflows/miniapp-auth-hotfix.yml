@@ -1,0 +1,112 @@
+name: Mini App authentication hotfix
+on:
+  push:
+    branches: [fix/miniapp-auth]
+    paths:
+      - '.github/workflows/miniapp-auth-hotfix.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud-auth" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Verify published Alpha baseline and deploy targeted authentication patch
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud-auth/node_modules/.bin/tgcloud"
+          git worktree add --detach "$RUNNER_TEMP/alpha-base" 062c276630074713a9beef99d4dea8a8e5dbdb11
+          (
+            cd "$RUNNER_TEMP/alpha-base"
+            npm run build
+            "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/base-fetch.log"
+            grep -F '17 modules (revision 3)' "$RUNNER_TEMP/base-fetch.log"
+            "$CLI" --no-pager status | tee "$RUNNER_TEMP/base-status.log"
+            grep -F 'Working directory clean.' "$RUNNER_TEMP/base-status.log"
+            grep -F 'Up to date (3 files).' "$RUNNER_TEMP/base-status.log"
+            "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/base-bot.log"
+            grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/base-bot.log"
+          )
+          echo 'ALPHA_BASELINE_MATCH'
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager migrate --dry-run | tee "$RUNNER_TEMP/schema.log"
+          grep -F 'No schema changes.' "$RUNNER_TEMP/schema.log"
+          "$CLI" --no-pager push tgcloud/lib/access.js tgcloud/endpoints/workspace.js
+          "$CLI" --no-pager push dist/
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager status | tee "$RUNNER_TEMP/hotfix-status.log"
+          grep -F 'Working directory clean.' "$RUNNER_TEMP/hotfix-status.log"
+          grep -F 'Up to date (3 files).' "$RUNNER_TEMP/hotfix-status.log"
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error https://app9224565110.tgcloud.ai/app.js -o "$RUNNER_TEMP/live-app.js"
+          grep -Fq 'TG_UNAUTHORIZED' "$RUNNER_TEMP/live-app.js"
+          echo 'AUTH_HOTFIX_PUBLISHED'
+  observe:
+    needs: deploy
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud-auth" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Read only sanitized live auth shape
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud-auth/node_modules/.bin/tgcloud"
+          cat > tgcloud/tasks/authShapeProbe.js <<'EOF'
+          import { kv } from 'sdk';
+          export default async function(){
+            const s=await kv.get('pa:auth:diagnostic-v1',{consistent:true});
+            const types=['undefined','null','object','string','number','boolean','bigint','function','symbol'];
+            const ages=['invalid','future','expired','fresh'];
+            const legacy=['rejected_id','rejected_auth_date','accepted'];
+            const decisions=['missing_context','missing_user','invalid_id','auth_invalid','auth_future','auth_expired','accepted'];
+            if(!s){console.log('AUTH_SHAPE_PENDING');return;}
+            if(!['initDataType','userType','idType','authDateType'].every(k=>types.includes(s[k]))||!ages.includes(s.age)||!legacy.includes(s.legacy)||!decisions.includes(s.decision))throw Error('Unexpected shape');
+            console.log('LIVE_AUTH_SHAPE '+JSON.stringify({initDataType:s.initDataType,userType:s.userType,idType:s.idType,authDateType:s.authDateType,age:s.age,legacy:s.legacy,decision:s.decision}));
+          }
+          EOF
+          for i in 1 2 3 4 5 6 7 8; do
+            "$CLI" --no-pager run tasks/authShapeProbe '{}' | tee "$RUNNER_TEMP/auth-shape.log"
+            if grep -Fq 'LIVE_AUTH_SHAPE {' "$RUNNER_TEMP/auth-shape.log"; then exit 0; fi
+            sleep 15
+          done
+          echo 'No authentic Mini App request observed yet; acceptance pending.'
