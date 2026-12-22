@@ -1,6 +1,11 @@
 import { api } from 'sdk';
-
-export default async function (message) {
-  if (message.text !== '/start') return;
-  await api.sendMessage({ chat_id: message.chat.id, text: 'Personal Assistant Open: тестовый бот. Откройте Mini App через меню бота.' });
+import { register,accept } from '../lib/workspaces.js';
+const url='https://app9224565110.tgcloud.ai/';
+export default async function(message){
+ if(message.chat?.type!=='private'||!message.from||typeof message.text!=='string')return;
+ const [command,payload]=message.text.trim().split(/\s+/,2);if(!['/start','/help'].includes(command.split('@')[0]))return;
+ let text='Personal Assistant Open — запасы, заметки и напоминания. Откройте приложение, чтобы начать.';
+ try{await register(message.from);if(payload?.startsWith('i_')){await accept(message.from.id,payload.slice(2));text='Вы присоединились к пространству. Откройте приложение.';}}
+ catch{text='Не удалось выполнить запрос. Возможно, приглашение уже использовано. Попробуйте открыть приложение или попросить новое приглашение.';}
+ await api.sendMessage({chat_id:message.chat.id,text,reply_markup:{inline_keyboard:[[{text:'Открыть помощник',web_app:{url}}]]}});
 }
