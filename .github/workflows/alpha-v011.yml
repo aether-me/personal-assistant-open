@@ -1,0 +1,113 @@
+name: Alpha v0.1.1 verification and release
+on:
+  push:
+    branches: [alpha/v0.1.1]
+    paths:
+      - '.github/workflows/alpha-v011.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/pa-pw" --no-audit --no-fund playwright@1.58.2
+      - run: '"$RUNNER_TEMP/pa-pw/node_modules/.bin/playwright" install chromium'
+      - run: PW_DIR="$RUNNER_TEMP/pa-pw" node tests/miniapp-browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alpha-v011-mobile-screenshots
+          path: alpha-*.png
+          if-no-files-found: ignore
+  release:
+    needs: [test,browser]
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Confirm baseline, schema and logical backup
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          git worktree add --detach "$RUNNER_TEMP/baseline" c6fc293aafc3aea7f1842638ea0503e556399a9b
+          (
+            cd "$RUNNER_TEMP/baseline"
+            npm run build
+            "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/baseline-fetch.log"
+            grep -F '17 modules (revision 5)' "$RUNNER_TEMP/baseline-fetch.log"
+            "$CLI" --no-pager status | tee "$RUNNER_TEMP/baseline-status.log"
+            grep -F 'Working directory clean.' "$RUNNER_TEMP/baseline-status.log"
+            grep -F 'Up to date (3 files).' "$RUNNER_TEMP/baseline-status.log"
+          )
+          "$CLI" --help
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/identity.log"
+          grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/identity.log"
+          "$CLI" --no-pager migrate --dry-run --local | tee "$RUNNER_TEMP/schema.log"
+          grep -F 'No schema changes.' "$RUNNER_TEMP/schema.log"
+          cp tests/backup-cloud.js tgcloud/tasks/backupProbe.js
+          "$CLI" --no-pager run tasks/backupProbe '{}' | tee "$RUNNER_TEMP/backup.log"
+          grep -F 'LIVE_BACKUP_VERIFIED tables=11' "$RUNNER_TEMP/backup.log"
+          rm -- tgcloud/tasks/backupProbe.js
+      - name: Live isolated synthetic scenario
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          cp tests/live-smoke-v011.js tgcloud/tasks/alphaSmoke.js
+          "$CLI" --no-pager run tasks/alphaSmoke '{}' | tee "$RUNNER_TEMP/smoke.log"
+          grep -F 'LIVE_ALPHA_SMOKE_PASS' "$RUNNER_TEMP/smoke.log"
+          rm -- tgcloud/tasks/alphaSmoke.js
+      - name: Deploy reviewed code only and verify
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager push
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager status | tee "$RUNNER_TEMP/status.log"
+          grep -F 'Working directory clean.' "$RUNNER_TEMP/status.log"
+          grep -F 'Up to date (3 files).' "$RUNNER_TEMP/status.log"
+          if ! "$CLI" --no-pager webhook sync > "$RUNNER_TEMP/webhook.log" 2>&1; then echo 'Webhook sync failed'; exit 1; fi
+          "$CLI" --no-pager status
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error https://app9224565110.tgcloud.ai/ -o "$RUNNER_TEMP/index.html"
+          grep -Fq 'Alpha 0.1.1' "$RUNNER_TEMP/index.html"
+          echo 'ALPHA_011_PUBLISHED'
