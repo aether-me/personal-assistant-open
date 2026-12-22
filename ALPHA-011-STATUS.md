@@ -8,3 +8,6 @@ Base: deployed auth hotfix 99f73b1, revision 5, merged to main after owner confi
 - UI: archive history, notification result, fewer bootstrap requests, persistent workspace switch. Device timezone remains device-local.
 - Backup: see BACKUP.md. No schema changes and no external infrastructure.
 - Real account invitations, mobile Telegram UI and message delivery remain acceptance gates; browser SDK mock and synthetic actors are not real accounts.
+
+## Deployment evidence
+22 Dec 2026: [release run](https://github.com/aether-me/personal-assistant-open/actions/runs/51084921621) passed all jobs. Verified deployed Alpha baseline revision 5, no schema differences, 17/17 tests, mobile mock SDK QA, logical KV backup (11 tables, exact readback), 3 synthetic actors against actual Telegram SQLite (including rejoin/archive), published revision 6 with 19 modules; webhook in sync. Source commit `c904370d54e8fa071f644fe227c304cd28dffb87`. The [live delivery workflow](https://github.com/aether-me/personal-assistant-open/actions/runs/51085329250) uses only the sole active real registered account, if unique, creates one explicitly labeled personal test reminder and observes real cron; it does not deploy code or log identifiers.
