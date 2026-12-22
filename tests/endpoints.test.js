@@ -11,9 +11,11 @@ const unique=(name)=>({on:(...cols)=>({name,cols,unique:true})});
 const table=(name,cols,extra)=>{sqlDb.exec('CREATE TABLE '+name+'('+Object.values(cols).map(c=>c.name+' '+c.type+' '+c.mods.join(' ')).join(',')+')');for(const i of Object.values(extra?.(cols)??{})){sqlDb.exec('CREATE '+(i.unique?'UNIQUE ':'')+'INDEX '+i.name+' ON '+name+'('+i.cols.map(c=>c.name).join(',')+')');}return cols;};
 const db={async all(q,p){return sqlDb.prepare(q).all(p);},async get(q,p){return sqlDb.prepare(q).get(p);},async run(q,p){const st=sqlDb.prepare(q);if(/RETURNING/i.test(q)){const rows=st.all(p);return {rows,rowsAffected:rows.length};}const r=st.run(p);return {rows:[],rowsAffected:Number(r.changes)};}};
 class EndpointError extends Error{}
-const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){sent.push(p);return {message_id:sent.length};}};
+class BotApiError extends Error{constructor(code){super('test Bot API error');this.code=code;}}
+let sendFailure=null;const callbacks=[];
+const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){if(sendFailure)throw sendFailure;sent.push(p);return {message_id:sent.length};},async answerCallbackQuery(p){callbacks.push(p);}};
 const memory=new Map();const kv={async set(k,v){memory.set(k,v);},async get(k){return memory.get(k)??null;}};const cache={async incr(k,d){const v=(memory.get(k)||0)+d;memory.set(k,v);return v;}};
-const sdk=new SyntheticModule(['db','EndpointError','api','kv','cache'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('api',api);this.setExport('kv',kv);this.setExport('cache',cache);},{identifier:'sdk'});
+const sdk=new SyntheticModule(['db','EndpointError','BotApiError','api','kv','cache'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('BotApiError',BotApiError);this.setExport('api',api);this.setExport('kv',kv);this.setExport('cache',cache);},{identifier:'sdk'});
 const exportsDb={table,integer:n=>column(n,'INTEGER'),text:n=>column(n,'TEXT'),unique,index,sql};
 const sdkDb=new SyntheticModule(Object.keys(exportsDb),function(){for(const [k,v] of Object.entries(exportsDb))this.setExport(k,v);},{identifier:'sdk/db'});
 const modules=new Map();
@@ -101,4 +103,73 @@ test('decimal-string platform context registers, reopens and authorizes every pr
  const health=await load('../tgcloud/endpoints/health.js');
  assert.equal((await health({},aCtx)).telegramId,A);
  await assert.rejects(health({},{}),EndpointError);
+});
+
+test('invitation preview, confirmation, revocation, rejoining and legacy token retirement',async()=>{
+ const A=601,B=602,C=603;for(const a of [A,B,C])await workspace({},ctx(a));
+ const w=(await call(workspace,A,{action:'create',name:'Rejoin'})).id;
+ const make=()=>call(workspace,A,{action:'invite',workspaceId:w});
+ const i=await make(),token=i.url.split('i_')[1];
+ const handler=await load('../tgcloud/handlers/message.js'),callback=await load('../tgcloud/handlers/callback_query.js');
+ await handler({chat:{id:B,type:'private'},from:{id:B,first_name:'B'},text:'/start i_'+token});
+ assert.match(sent.at(-1).text,/Rejoin/);
+ await assert.rejects(call(inventory,B,{action:'list',workspaceId:w}),EndpointError);
+ await callback({id:'cb',from:{id:B,first_name:'B'},message:{chat:{id:B,type:'private'}},data:'i_'+token});
+ assert.match(callbacks.at(-1).text,/вступили/);
+ await call(workspace,A,{action:'role',workspaceId:w,userId:B,role:'admin'});
+ await assert.rejects(call(workspace,B,{action:'transfer',workspaceId:w,userId:C}),EndpointError);
+ await call(workspace,B,{action:'switch',workspaceId:w});
+ await call(workspace,A,{action:'remove',workspaceId:w,userId:B});
+ assert.notEqual((await call(workspace,B,{action:'list'})).settings.active_workspace,w);
+ await assert.rejects(call(workspace,B,{action:'accept',token}),EndpointError);
+ // Simulate legacy consumed invite whose revoked_at had not previously been set.
+ sqlDb.prepare('UPDATE workspace_invitations SET revoked_at=NULL WHERE id=?').run(i.id);
+ const j=await make(),newToken=j.url.split('i_')[1];
+ await call(workspace,B,{action:'accept',token:newToken});
+ assert.equal((await call(workspace,B,{action:'list'})).spaces.find(x=>x.id===w).role,'member');
+ await assert.rejects(call(workspace,C,{action:'accept',token}),EndpointError);
+ await assert.rejects(call(workspace,B,{action:'invite',workspaceId:w}),EndpointError);
+ const revoked=await make();await call(workspace,A,{action:'revoke',workspaceId:w,id:revoked.id});
+ await assert.rejects(call(workspace,C,{action:'accept',token:revoked.url.split('i_')[1]}),EndpointError);
+ const unused=await make();await call(workspace,A,{action:'delete',workspaceId:w});
+ await assert.rejects(call(workspace,C,{action:'accept',token:unused.url.split('i_')[1]}),EndpointError);
+});
+test('stock creation conflict, zero, adjustment, archival and preserved history',async()=>{
+ const A=701,a=await workspace({},ctx(A)),w=a.workspaceId;
+ const stock={name:'Oil',category:'Food',unit:'l',quantity:0,minimum:0,dailyUse:0,comment:''};
+ const create={action:'create',workspaceId:w,stock,operationId:'create'};
+ const {id}=await call(inventory,A,create);await assert.rejects(call(inventory,A,{...create,stock:{...stock,quantity:1}}),EndpointError);
+ const move={action:'move',workspaceId:w,id,operationId:'adj',kind:'adjust',amount:1200};
+ await Promise.all([call(inventory,A,move),call(inventory,A,move)]);
+ assert.equal((await call(inventory,A,{action:'list',workspaceId:w})).stocks[0].quantity,1200);
+ await call(inventory,A,{action:'update',workspaceId:w,id,version:1,stock:{...stock,name:'Olive'}});
+ await call(inventory,A,{action:'delete',workspaceId:w,id,version:2});
+ assert.equal((await call(inventory,A,{action:'list',workspaceId:w})).stocks.length,0);
+ assert.equal((await call(inventory,A,{action:'list',workspaceId:w,archived:true})).stocks[0].name,'Olive');
+ assert.equal((await call(inventory,A,{action:'history',workspaceId:w,id})).transactions.length,2);
+ await assert.rejects(call(inventory,A,{...move,operationId:'after-delete'}),EndpointError);
+});
+test('definite Bot API failure and ambiguous outcome never automatically resend',async()=>{
+ const A=801,a=await workspace({},ctx(A)),w=a.workspaceId;
+ for(const [failure,status] of [[new BotApiError(403),'failed'],[new Error('timeout'),'unknown']]){
+  const {id}=await call(reminders,A,{action:'create',workspaceId:w,title:'Test '+status,visibility:'personal',dueAt:Math.floor(Date.now()/1000)+60});
+  sqlDb.prepare('UPDATE reminders SET due_at=1 WHERE id=?').run(id);
+  sendFailure=failure;try{await task();}finally{sendFailure=null;}
+  const before=sent.length;await task();assert.equal(sent.length,before);
+  assert.equal((await call(reminders,A,{action:'list',workspaceId:w})).items.find(x=>x.id===id).delivery_status,status);
+ }
+});
+test('logical snapshot round trip into independent SQLite copy with schema and integrity verification',async()=>{
+ const url=new URL('../tgcloud/lib/backup.js',import.meta.url).href;const m=await moduleFor(url);await m.link(link);await m.evaluate();
+ const {snapshot,saveSnapshot,validate,columns,checksum}=m.namespace;
+ const data=validate(JSON.parse(await snapshot()));const manifest=await saveSnapshot();
+ const raw=Array.from({length:manifest.parts},(_,i)=>memory.get('pa:backup:'+manifest.stamp+':'+i)).join('');
+ assert.equal(checksum(raw),manifest.checksum);assert.deepEqual(JSON.parse(raw),data);
+ const copy=new DatabaseSync(':memory:');
+ try{
+  for(const row of sqlDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all())copy.exec(row.sql);
+  for(const row of sqlDb.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all())copy.exec(row.sql);
+  for(const [name,cols] of Object.entries(columns)){const keys=cols.split(' '),q=copy.prepare('INSERT INTO '+name+'('+keys.join(',')+') VALUES('+keys.map(()=>'?').join(',')+')');for(const r of data[name])q.run(...keys.map(k=>r[k]));assert.deepEqual(copy.prepare('SELECT '+keys.join(',')+' FROM '+name+' ORDER BY '+keys[0]).all().map(r=>({...r})),data[name].slice().sort((a,b)=>a[keys[0]]-b[keys[0]]));}
+  assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+ }finally{copy.close();}
 });

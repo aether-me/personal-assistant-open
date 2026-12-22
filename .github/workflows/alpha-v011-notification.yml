@@ -1,0 +1,51 @@
+name: Alpha v0.1.1 real notification acceptance
+on:
+  push:
+    branches: [alpha/v0.1.1]
+    paths:
+      - '.github/workflows/alpha-v011-notification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-real-delivery
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Create one explicitly labeled personal test reminder and observe scheduled delivery
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/fetch.log"
+          grep -F '19 modules (revision 6)' "$RUNNER_TEMP/fetch.log"
+          cp tests/live-notification-v011.js tgcloud/tasks/notificationAcceptance.js
+          "$CLI" --no-pager run tasks/notificationAcceptance '{action:"prepare"}' | tee "$RUNNER_TEMP/prepare.log"
+          if ! grep -Fq 'REAL_REMINDER_PREPARED' "$RUNNER_TEMP/prepare.log"; then exit 1; fi
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            "$CLI" --no-pager run tasks/notificationAcceptance '{action:"observe"}' | tee "$RUNNER_TEMP/observe.log"
+            if grep -Fq 'REAL_TELEGRAM_DELIVERY_CONFIRMED' "$RUNNER_TEMP/observe.log"; then
+              sleep 65
+              "$CLI" --no-pager run tasks/notificationAcceptance '{action:"observe"}' | tee "$RUNNER_TEMP/recheck.log"
+              grep -Fq 'REAL_TELEGRAM_DELIVERY_CONFIRMED' "$RUNNER_TEMP/recheck.log"
+              echo 'REAL_SCHEDULED_DELIVERY_AND_DEDUP_PASS'
+              exit 0
+            fi
+            if grep -Eq 'REAL_DELIVERY_STATUS (failed|unknown|cancelled)' "$RUNNER_TEMP/observe.log"; then exit 1; fi
+            sleep 15
+          done
+          echo 'Live delivery still not confirmed'
+          exit 1

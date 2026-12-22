@@ -1,0 +1,8 @@
+# Backup and recovery (Alpha v0.1.1)
+The official [Telegram Serverless documentation](https://core.telegram.org/bots/serverless) exposes raw SQL and KV, but no documented physical SQLite file export, point-in-time restore or separate database instance. Do not use unofficial management APIs or perform a restore against the only live database.
+
+A logical backup reads all 11 known tables (including soft-deleted items, consumed invitations, and delivery deduplication records) in one SELECT. This gives a consistent SQLite statement snapshot. The bounded JSON is stored in private per-bot Telegram KV in chunks, verified by exact readback, and a manifest is committed last. TTL 7 days; limit 240,000 UTF-16 code units; checksummed for accidental corruption, not cryptographic authenticity. No raw payload appears in Actions logs. KV is shared infrastructure with the bot: account loss remains unprotected. Not a physical database backup or external disaster recovery. No automatic schedule added; any future schema change requires revising the allowlist. The CLI-only task is copied temporarily and not deployed as an endpoint.
+
+The synthetic SQLite test reconstructs an independent database, including schema/indexes, restores all rows, compares values, and runs integrity_check. Actual production restoration requires a separate authorized bot/database or securely provisioned destination and maintenance plan; do not overwrite existing live data. On recovery reconcile notification deliveries, invitations and autoincrement state; never resend ambiguous notifications.
+
+No migrations are needed for 0.1.1; deployment stops if backup or schema check fails.
