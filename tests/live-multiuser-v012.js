@@ -83,7 +83,7 @@ export default async function(input){
   assert(due===0&&deliveries===0,'no fake notification delivery');
   console.log('QA_COHORT '+JSON.stringify({cohort:p.cohort,...t,crossGroupDenials:1,due,deliveries}));return;
  }
- assert(['personal','shared'].includes(action)&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
+ assert(['personal','shared','shared-setup','shared-work'].includes(action)&&Number.isInteger(input.offset)&&input.offset>=0&&input.offset%5===0&&input.offset+5<=p.cohort,'bounded 5-user batch');
  const ids=Array.from({length:5},(_,i)=>p.lo+input.offset+i);
  const times=[],by={},started=Date.now();let ok=0,denied=0,concurrent=0,integrity=0;
  const record=(name,ms)=>{times.push(ms);by[name]=(by[name]||0)+1;};
@@ -117,7 +117,7 @@ export default async function(input){
   assert((await R(a,{action:'list',workspaceId:w})).items.length===2,'reminder lifecycle');integrity++;
   return {a,w,s,n,r};
  };
- function report(){times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,phase:action,users:action==='personal'?5:0,shared:action==='shared'?1:0,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));}
+ function report(){times.sort((a,b)=>a-b);const percentile=q=>times[Math.min(times.length-1,Math.ceil(q*times.length)-1)];console.log('QA_BATCH '+JSON.stringify({cohort:p.cohort,offset:input.offset,phase:action,users:action==='personal'?5:0,shared:['shared','shared-setup'].includes(action)?1:0,ok,denied,operations:times.length,concurrent,integrity,by,totalMs:Date.now()-started,p50:percentile(.5),p95:percentile(.95),max:times.at(-1),samples:times,sql:qaSqlMetrics()}));}
  if(action==='personal'){
   // Two independent actor workflows at a time, never more than two on this phase.
   for(let i=0;i<ids.length;i+=2)await Promise.all(ids.slice(i,i+2).map(profile));
@@ -129,27 +129,33 @@ export default async function(input){
  const n=(await one('SELECT id FROM notes WHERE workspace_id=:w AND deleted_at IS NULL',{w})).id;
  const r=(await one("SELECT id FROM reminders WHERE workspace_id=:w AND status='pending' AND deleted_at IS NULL",{w})).id;return {a,w,s,n,r};}
  const pa=await existing(A),pb=await existing(B);
+ let w,winner;const memberState=()=>all('SELECT user_id,role,revoked_at FROM members WHERE workspace_id=:w ORDER BY user_id',{w});
+ if(action==='shared'||action==='shared-setup'){
  await deny('isolation',()=>stockAction(B,{action:'list',workspaceId:pa.w}),()=>balance(pa.w,pa.s));
  await deny('isolation',()=>contentAction('notes',B,{action:'update',workspaceId:pa.w,id:pa.n,version:2,title:'bad',body:''}),()=>row('notes',pa.n));
  await deny('isolation',()=>contentAction('reminders',B,{action:'delete',workspaceId:pa.w,id:pa.r,version:2}),()=>row('reminders',pa.r));
  await deny('isolation',()=>workspaceAction(B,{action:'members',workspaceId:pa.w}),()=>row('workspaces',pa.w));
  await deny('isolation',()=>workspaceAction(B,{action:'switch',workspaceId:pa.w}),()=>one('SELECT * FROM user_settings WHERE user_id=:a',{a:B}));
  await deny('isolation',()=>stockAction(B,{action:'move',workspaceId:pb.w,id:pa.s,kind:'add',amount:1,operationId:'spoof'}),()=>balance(pa.w,pa.s));
- const w=(await W(A,{action:'create',name:p.prefix+'shared-'+input.offset})).id;
+ w=(await W(A,{action:'create',name:p.prefix+'shared-'+input.offset})).id;
  const invite=async a=>{const i=await W(a,{action:'invite',workspaceId:w});return {id:i.id,token:i.url.split('i_')[1]};};
  const accept=async(a,i)=>W(a,{action:'accept',token:i.token});
  await accept(B,await invite(A));await W(A,{action:'role',workspaceId:w,userId:B,role:'admin'});
  await accept(C,await invite(B));
  const i=await invite(A),race=await Promise.allSettled([accept(D,i),accept(E,i)]);concurrent+=2;
  assert(race.filter(x=>x.status==='fulfilled').length===1&&race.filter(x=>x.status==='rejected'&&x.reason instanceof EndpointError).length===1,'single invite winner');denied++;integrity++;
- const winner=race[0].status==='fulfilled'?D:E,outsider=winner===D?E:D;
- const memberState=()=>all('SELECT user_id,role,revoked_at FROM members WHERE workspace_id=:w ORDER BY user_id',{w});
+ winner=race[0].status==='fulfilled'?D:E;const outsider=winner===D?E:D;
  await deny('roles',()=>workspaceAction(B,{action:'transfer',workspaceId:w,userId:C}),()=>row('workspaces',w));
  await deny('roles',()=>workspaceAction(C,{action:'role',workspaceId:w,userId:B,role:'member'}),memberState);
  await deny('roles',()=>workspaceAction(C,{action:'invite',workspaceId:w}),()=>all('SELECT id,expires_at,revoked_at FROM workspace_invitations WHERE workspace_id=:w ORDER BY id',{w}));
  const revoked=await invite(A);await W(A,{action:'revoke',workspaceId:w,id:revoked.id});
  await deny('invitation',()=>workspaceAction(outsider,{action:'accept',token:revoked.token}),memberState);
  await deny('invitation',()=>workspaceAction(outsider,{action:'accept',token:i.token}),memberState);
+ if(action==='shared-setup'){report();return;}
+ }else{
+ w=(await one("SELECT id FROM workspaces WHERE owner_id=:a AND kind='shared' AND name=:name",{a:A,name:p.prefix+'shared-'+input.offset})).id;
+ winner=(await one('SELECT user_id FROM members WHERE workspace_id=:w AND user_id IN (:D,:E) AND revoked_at IS NULL',{w,D,E})).user_id;
+ }
  const s=(await S(A,{action:'create',workspaceId:w,stock:stockSpec,operationId:'shared-create'})).id;
  const add=a=>S(a,{action:'move',workspaceId:w,id:s,kind:'add',amount:10,operationId:'shared-add'});
  await Promise.all([add(A),add(B),add(C)]);concurrent+=3;

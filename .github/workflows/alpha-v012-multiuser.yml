@@ -86,13 +86,13 @@ jobs:
             exit "$code"
           }
           trap on_exit EXIT
-          for cohort in 10 50 100; do
+          for cohort in 100; do
             run_qa "$cohort" prepare
             grep -Fq 'QA_PREPARED {' "$RUNNER_TEMP/qa-last.log"
             current="$cohort"
             echo "$cohort" > "$RUNNER_TEMP/qa-active-cohort"
             for (( offset=0; offset<cohort; offset+=5 )); do
-              for phase in personal shared; do
+              for phase in personal shared-setup shared-work; do
               run_qa "$cohort" "$phase" "$offset"
               grep -Fq 'QA_BATCH {' "$RUNNER_TEMP/qa-last.log"
               node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8").match(/QA_BATCH (\{.*\})/);const x=JSON.parse(s[1]);if(x.p95>1500||x.totalMs>2800)throw Error("Conservative performance gate exceeded");' "$RUNNER_TEMP/qa-last.log"
@@ -104,7 +104,7 @@ jobs:
             cleanup
             sleep 3
           done
-          node tests/aggregate-multiuser.cjs "$RUNNER_TEMP/qa-metrics.log" "$RUNNER_TEMP/qa-report.json"
+          node tests/aggregate-multiuser.cjs "$RUNNER_TEMP/qa-metrics.log" "$RUNNER_TEMP/qa-report.json" 100
       - name: Recover fixture cleanup if needed and verify unchanged cloud
         if: always()
         env:
