@@ -19,7 +19,7 @@ const op=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8A
 function call(name,input={}){return new Promise((resolve,reject)=>{if(!tg?.Serverless?.call)return reject(Error('Откройте приложение в Telegram'));tg.Serverless.call(name,input,(error,value)=>error?reject(error):resolve(value));});}
 function scoped(name,input){return call(name,{...input,workspaceId});}
 function message(text,error=false){status.textContent=text;status.className=error?'error':'';}
-function errorText(e){return e?.message||'Не удалось выполнить запрос. Повторите попытку.';}
+function errorText(e){if(e?.type==='UNAUTHORIZED')return 'Telegram не подтвердил вход (TG_UNAUTHORIZED). Закройте приложение и откройте его кнопкой бота.';if(typeof e?.parameters?.code==='string'&&/^PA_AUTH_[A-Z_]+$/.test(e.parameters.code))return 'Не удалось подтвердить вход ('+e.parameters.code+'). Откройте приложение заново.';return e?.message||'Не удалось выполнить запрос. Повторите попытку.';}
 function field(name,label,value='',type='text',options){return {name,label,value,type,options};}
 function modal(title,fields,save,submit='Сохранить'){
  if(busy)return;$('#dialog-title').textContent=title;$('#fields').replaceChildren();$('#form-error').textContent='';$('#submit').textContent=submit;$('#submit').disabled=false;
