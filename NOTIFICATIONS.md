@@ -1,20 +1,3 @@
-# Автоматические уведомления без постоянного сервера
-
-Проверено 03.12.2026: https://core.telegram.org/bots/serverless/ . Нативный cron в документации не указан. Endpoint Mini App доступен с проверенным initData пользователя; документация прямо описывает его как вызываемый только из Mini App. Схема «внешний cron → защищённый endpoint Telegram Serverless» сейчас **не подтверждена**. Не передавать пользовательский initData внешнему cron и не подменять пользователя.
-
-| Подход | Плюс | Проблема / условие |
-| --- | --- | --- |
-| Нативный периодический вызов Telegram | Вся логика и база внутри платформы | Нет подтверждённого API; проверить доступность |
-| Внешний Cron → Telegram endpoint | Минимальная внешняя функция | Endpoint не является публичным service API по документации |
-| Cloudflare Cron Trigger + управляемая БД | Короткий запуск `scheduled()` по UTC без постоянно работающего процесса | Worker нужен доступ к due событиям, значит возможен второй контур данных; смена cron может вступать в силу до 15 минут |
-| Supabase Scheduled Edge Function + Postgres | `pg_cron` вызывает короткую Edge Function, расписание и БД в одной системе | Основная база уже внешняя, сложнее сохранить Telegram SQLite как источник истины |
-
-Пока сохраняем всю интерактивную логику в Telegram Serverless. Прототип проверит наличие допустимого машинного входа. Если его нет, уведомления выносятся в короткую scheduled serverless-функцию с **единственным** источником истины для due событий. Выбор поставщика после сравнения условий доступа, стоимости, квот и способа согласования с базой Telegram. Ни постоянно работающий Worker, ни Railway не нужны.
-
-Официальные источники сравнения: https://developers.cloudflare.com/workers/configuration/cron-triggers/ , https://developers.cloudflare.com/workers/platform/limits/ , https://supabase.com/docs/guides/functions/schedule-functions . Пропуски cron во время распространения конфигурации требуют повторной выборки всех due событий, а не расчёта только текущей минуты.
-
-## Семантика доставки
-
-Уникальный ключ события `(тип, предмет, цикл, порог/occurrence, получатель)` препятствует созданию повторного логического события. Пополнение увеличивает cycle; старые события больше не подходят. При проходе нескольких порогов выбирается самый актуальный, остальные фиксируются пропущенными. Выключение категории не стирает настройки. Вызов Telegram Bot API и запись в SQLite не образуют общей транзакции: при потерянном ответе точно однократное видимое сообщение нельзя гарантировать. Хранить `unknown`, учитывать 429 `retry_after`, временные ошибки, 403 и журнал попыток; политика повторов документируется после эксперимента.
-
-Тесты: повторный запуск, две параллельные функции, смена порогов, пополнение, завершение/перенос, отзыв доступа, 429/403, частичный сбой, часовой пояс. Пока live cron и отправка не проверены, автоматические уведомления не считать реализованными.
+# Reminders — Alpha 0.1.0
+Official Telegram Serverless documentation (December 8, 2026) confirms tasks and cron schedules. `due-reminders` schedules `dueReminders` every minute in UTC. No external scheduler is required.
+The worker selects due pending reminders, rechecks active space membership and visibility before claiming and sending, and writes a unique (reminder, recipient, version) claim before Bot API send. Success sets sent; ambiguous failure sets unknown and is not retried automatically. This prioritizes no duplicate notifications over guaranteed delivery after a crash. Rescheduling increments version, and completion/deletion gates new sends. Due tasks may start late. Actual Telegram-client delivery requires a real chat that started the bot; automated SQLite tests use synthetic IDs and a fake Bot API only.

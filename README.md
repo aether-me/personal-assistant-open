@@ -1,33 +1,16 @@
-# Personal Assistant Open
+# Personal Assistant Open — Alpha 0.1.0
+Мобильный персональный помощник в Telegram: личные и совместные пространства, запасы, заметки и одноразовые напоминания. Backend, SQLite, Mini App и cron работают на Telegram Serverless.
 
-Текущий статус: исходники и локальные тесты опубликованы; развёртывание в Telegram Serverless и реальные проверки ещё не завершены. Не используйте этот прототип для важных напоминаний.
+## Development
+Node.js 22+ (SQLite test runner), `npm test`, `npm run build`. CLI: official `@tgcloud/cli@0.3.0`. Use the separate PA Open bot and an environment secret named TGCLOUD_TOKEN; never commit credentials.
 
-Проект публичного Telegram-бота и общей Mini App: личные данные каждого пользователя изолированы, а выбранные записи можно вести в совместных пространствах. Отдельная установка того же исходного кода должна работать с собственным ботом и инфраструктурой.
+## Architecture
+`tgcloud/endpoints` accepts only platform-verified Telegram Mini App initData. `lib/workspaces.js` validates actor, membership and permissions. Owner is authoritative on workspace, member rows encode shared access. The inventory ledger applies one conditional INSERT per operation; stock balance is initial quantity plus the sum of ledger changes. Unique operation keys prevent duplicate movements. Notes and reminders scope personal visibility to their author. SQLite FK enforcement and multi-statement transactions are not available in the documented platform; use SQL constraints, single-statement writes and soft deletion. Cron checks due reminders each minute; delivery is claimed before send and ambiguous sends are not automatically retried to avoid duplicates.
 
-**Состояние на 3 декабря 2026 года:** создан публичный репозиторий и локальный прототип Telegram Serverless. Есть handler `/start`, endpoint проверки авторизации, пробная схема SQLite, Mini App и тестируемая логика запасов. Облачный деплой и реальные уведомления ожидают отдельного тестового бота. Действующий `aether-me/personal-assistant` v1.6.1 служит функциональным ориентиром и не изменяется.
+## Alpha limitations
+- One-time bearer invitations expire after 24 hours; used/revoked tokens cannot be reused. A revoked member currently cannot rejoin automatically.
+- Shared workspace deletion is soft; no automatic purge of existing data.
+- Reminders use device-local time converted to UTC; settings store timezone. Telegram does not guarantee precise or exactly-once delivery; ambiguous attempts require a new reminder or reschedule.
+- No AI, devices, payments or external runtime. Real Telegram-client authentication and live notification delivery must be validated before declaring all acceptance criteria passed.
 
-Основная платформа — Telegram Serverless без постоянно работающего сервера. Разработка ведётся только в этой директории. Публичный репозиторий: https://github.com/aether-me/personal-assistant-open .
-
-Локальная проверка: `npm test` и `npm run build`. Публикация тестового бота описана в [DEPLOYMENT.md](DEPLOYMENT.md). Код пока является прототипом, а не работающим публичным сервисом.
-
-## Структура
-
-- `tgcloud/` — обработчики, endpoints, схема SQLite и независимая бизнес-логика.
-- `miniapp/` — статический мобильный интерфейс.
-- `tests/` — автономные проверки правил запасов и доступа.
-- `scripts/` — сборка Mini App; `.github/workflows/` — CI.
-
-Лицензия пока не выбрана. До выбора лицензии публичная доступность кода сама по себе не означает разрешение на его использование или распространение; варианты рассмотрены в [DECISIONS.md](DECISIONS.md).
-
-## Документы
-
-- [PRODUCT_SPEC.md](PRODUCT_SPEC.md) — сценарии, границы MVP и критерии приёмки.
-- [ARCHITECTURE.md](ARCHITECTURE.md) — компоненты и варианты платформы.
-- [DATABASE.md](DATABASE.md) — сущности и целостность.
-- [SECURITY.md](SECURITY.md) — доступ и угрозы.
-- [NOTIFICATIONS.md](NOTIFICATIONS.md) — доставка и расписание.
-- [ROADMAP.md](ROADMAP.md) — последовательность работ.
-- [DEPLOYMENT.md](DEPLOYMENT.md) — установка и эксплуатация.
-- [DECISIONS.md](DECISIONS.md) — решения и открытые условия.
-
-Исходное задание: предоставленные пользователем материалы «Personal Assistant Open — проектирование и подготовка разработки» и «создание полноценного продукта с нуля». При расхождении решений с этими материалами требуется пересмотр архитектуры до программирования.
+See SECURITY.md and DEPLOYMENT.md. The test suite uses real local SQLite and synthetic users; it is not proof of actual Telegram accounts or delivery.

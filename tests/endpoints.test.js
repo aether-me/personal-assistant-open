@@ -1,119 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
-import { SourceTextModule, SyntheticModule } from 'node:vm';
-
-const tables = Object.fromEntries(['users', 'workspaces', 'members', 'stocks', 'probes'].map(name =>
-  [name, Object.fromEntries(['id', 'telegramId', 'personalKey', 'workspaceId', 'userId', 'role', 'version', 'deletedAt'].map(key => [key, key]))]));
-const data = Object.fromEntries(Object.keys(tables).map(name => [name, []]));
-for (const [name, value] of Object.entries(tables)) value.tableName = name;
-
-const eq = (key, value) => row => row[key] === value;
-const and = (...conditions) => row => conditions.every(condition => condition(row));
-const isNull = key => row => row[key] == null;
-const sql = parts => ({ operation: parts[0].startsWith('CASE WHEN') ? 'replenish' : 'increment' });
-class EndpointError extends Error {}
-
-const db = {
-  select() {
-    let table, predicate = () => true;
-    const query = {
-      from(value) { table = value; return query; },
-      where(value) { predicate = value; return query; },
-      async get() { return data[table.tableName].find(predicate) ?? null; },
-      async all() { return data[table.tableName].filter(predicate).map(row => ({ ...row })); },
-    };
-    return query;
-  },
-  insert(table) {
-    let value, conflict, returning = false;
-    const query = {
-      values(input) { value = input; return query; },
-      onConflictDoUpdate(options) { conflict = options; return query; },
-      returning() { returning = true; return query; },
-      async run() {
-        const rows = data[table.tableName];
-        let row = conflict && rows.find(candidate =>
-          [conflict.target].flat().every(key => candidate[key] === value[key]));
-        if (row) Object.assign(row, conflict.set);
-        else {
-          row = { ...value, id: rows.length + 1, version: 1, cycle: 1, deletedAt: null };
-          rows.push(row);
-        }
-        return returning ? [{ ...row }] : { rowsAffected: 1 };
-      },
-    };
-    return query;
-  },
-  update(table) {
-    let change, predicate = () => true;
-    const query = {
-      set(value) { change = value; return query; },
-      where(value) { predicate = value; return query; },
-      returning() { return query; },
-      async run() {
-        const row = data[table.tableName].find(predicate);
-        if (!row) return [];
-        const previousQuantity = row.quantity;
-        for (const [key, value] of Object.entries(change)) row[key] = value?.operation === 'increment' ? row[key] + 1 :
-          value?.operation === 'replenish' ? row[key] + (change.quantity > previousQuantity ? 1 : 0) : value;
-        return [{ ...row }];
-      },
-    };
-    return query;
-  },
-};
-
-const sdk = new SyntheticModule(['db', 'EndpointError'], function () {
-  this.setExport('db', db); this.setExport('EndpointError', EndpointError);
-}, { identifier: 'sdk' });
-const sdkDb = new SyntheticModule(['eq', 'and', 'isNull', 'sql'], function () {
-  this.setExport('eq', eq); this.setExport('and', and); this.setExport('isNull', isNull); this.setExport('sql', sql);
-}, { identifier: 'sdk/db' });
-const schema = new SyntheticModule(Object.keys(tables), function () {
-  for (const [key, value] of Object.entries(tables)) this.setExport(key, value);
-}, { identifier: 'schema' });
-const modules = new Map();
-async function load(path) {
-  const identifier = new URL(path, import.meta.url).href;
-  let module = modules.get(identifier);
-  if (!module) {
-    module = new SourceTextModule(await readFile(new URL(identifier), 'utf8'), { identifier });
-    modules.set(identifier, module);
-  }
-  await module.link(async (specifier, parent) => {
-    if (specifier === 'sdk') return sdk;
-    if (specifier === 'sdk/db') return sdkDb;
-    if (specifier.endsWith('schema.js')) return schema;
-    const child = new URL(specifier, parent.identifier).href;
-    if (!modules.has(child)) modules.set(child,
-      new SourceTextModule(await readFile(new URL(child), 'utf8'), { identifier: child }));
-    return modules.get(child);
-  });
-  await module.evaluate();
-  return module.namespace.default;
-}
-
-test('endpoint CRUD enforces workspace isolation and optimistic versions', async () => {
-  const workspace = await load('../tgcloud/endpoints/workspace.js');
-  const inventory = await load('../tgcloud/endpoints/inventory.js');
-  const ctx = id => ({ initData: { user: { id, first_name: 'Test' }, auth_date: Math.floor(Date.now() / 1000) } });
-  const a = await workspace({}, ctx(101));
-  const b = await workspace({}, ctx(202));
-  assert.notEqual(a.workspaceId, b.workspaceId);
-  const created = await inventory({ action: 'create', workspaceId: a.workspaceId,
-    stock: { name: 'Корм', category: 'Корм', quantity: 50, dailyUse: 10 } }, ctx(101));
-  assert.equal(created.stock.daysLeft, 5);
-  await assert.rejects(inventory({ action: 'list', workspaceId: a.workspaceId }, ctx(202)), EndpointError);
-  await assert.rejects(inventory({ action: 'update', workspaceId: a.workspaceId, id: created.stock.id,
-    version: 1, stock: { name: 'Чужой', category: 'Корм', quantity: 0, dailyUse: 10 } }, ctx(202)), EndpointError);
-  assert.deepEqual((await inventory({ action: 'list', workspaceId: b.workspaceId }, ctx(202))).stocks, []);
-  const updated = await inventory({ action: 'update', workspaceId: a.workspaceId, id: created.stock.id,
-    version: created.stock.version, stock: { name: 'Корм', category: 'Корм', quantity: 100, dailyUse: 10 } }, ctx(101));
-  assert.equal(updated.stock.version, 2);
-  assert.equal(updated.stock.cycle, 2);
-  await assert.rejects(inventory({ action: 'delete', workspaceId: a.workspaceId, id: created.stock.id, version: 1 }, ctx(101)), EndpointError);
-  await inventory({ action: 'delete', workspaceId: a.workspaceId, id: created.stock.id, version: 2 }, ctx(101));
-  assert.deepEqual((await inventory({ action: 'list', workspaceId: a.workspaceId }, ctx(101))).stocks, []);
-  await assert.rejects(inventory({ action: 'list', workspaceId: b.workspaceId }, { initData: {} }), EndpointError);
+import { SourceTextModule,SyntheticModule } from 'node:vm';
+const sqlDb=new DatabaseSync(':memory:');
+const column=(name,type)=>({name,type,mods:[],primaryKey(opts){this.mods.push('PRIMARY KEY'+(opts?.autoIncrement?' AUTOINCREMENT':''));return this;},notNull(){this.mods.push('NOT NULL');return this;},unique(){this.mods.push('UNIQUE');return this;},default(v){this.mods.push('DEFAULT '+(typeof v==='string'?"'"+v.replaceAll("'","''")+"'":typeof v==='object'?v.raw:v));return this;}});
+const sql=(chunks,...vals)=>({raw:chunks.reduce((s,x,i)=>s+x+(i<vals.length?vals[i]?.name??vals[i]:''),'')});
+const index=(name)=>({on:(...cols)=>({name,cols,unique:false})});
+const unique=(name)=>({on:(...cols)=>({name,cols,unique:true})});
+const table=(name,cols,extra)=>{sqlDb.exec('CREATE TABLE '+name+'('+Object.values(cols).map(c=>c.name+' '+c.type+' '+c.mods.join(' ')).join(',')+')');for(const i of Object.values(extra?.(cols)??{})){sqlDb.exec('CREATE '+(i.unique?'UNIQUE ':'')+'INDEX '+i.name+' ON '+name+'('+i.cols.map(c=>c.name).join(',')+')');}return cols;};
+const db={async all(q,p){return sqlDb.prepare(q).all(p);},async get(q,p){return sqlDb.prepare(q).get(p);},async run(q,p){const st=sqlDb.prepare(q);if(/RETURNING/i.test(q)){const rows=st.all(p);return {rows,rowsAffected:rows.length};}const r=st.run(p);return {rows:[],rowsAffected:Number(r.changes)};}};
+class EndpointError extends Error{}
+const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){sent.push(p);return {message_id:sent.length};}};
+const sdk=new SyntheticModule(['db','EndpointError','api'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('api',api);},{identifier:'sdk'});
+const exportsDb={table,integer:n=>column(n,'INTEGER'),text:n=>column(n,'TEXT'),unique,index,sql};
+const sdkDb=new SyntheticModule(Object.keys(exportsDb),function(){for(const [k,v] of Object.entries(exportsDb))this.setExport(k,v);},{identifier:'sdk/db'});
+const modules=new Map();
+async function moduleFor(url){if(!modules.has(url))modules.set(url,new SourceTextModule(await readFile(new URL(url),'utf8'),{identifier:url}));return modules.get(url);}
+const link=async(spec,parent)=>spec==='sdk'?sdk:spec==='sdk/db'?sdkDb:moduleFor(new URL(spec,parent.identifier).href);
+async function load(path){const m=await moduleFor(new URL(path,import.meta.url).href);if(m.status==='unlinked')await m.link(link);if(m.status==='linked')await m.evaluate();return m.namespace.default;}
+await load('../tgcloud/schema.js');
+const workspace=await load('../tgcloud/endpoints/workspace.js'),inventory=await load('../tgcloud/endpoints/inventory.js'),notes=await load('../tgcloud/endpoints/notes.js'),reminders=await load('../tgcloud/endpoints/reminders.js'),task=await load('../tgcloud/tasks/dueReminders.js');
+const ctx=(id,date=Math.floor(Date.now()/1000))=>({initData:{user:{id,first_name:'Test '+id},auth_date:date}});
+const call=(fn,actor,input)=>fn(input,ctx(actor));
+test('three users, shared invite, permissions, inventory ledger, notes, reminders and isolation',async()=>{
+ const A=101,B=202,C=303;const a=await workspace({},ctx(A)),b=await workspace({},ctx(B)),c=await workspace({},ctx(C));assert.notEqual(a.workspaceId,b.workspaceId);assert.notEqual(b.workspaceId,c.workspaceId);
+ assert.equal((await workspace({},ctx(A))).workspaceId,a.workspaceId);
+ await assert.rejects(workspace({},ctx(A,1)),EndpointError);
+ const w=(await call(workspace,A,{action:'create',name:'Shared'})).id;
+ const invite=await call(workspace,A,{action:'invite',workspaceId:w});const token=invite.url.split('i_')[1];
+ await call(workspace,B,{action:'accept',token});await assert.rejects(call(workspace,C,{action:'accept',token}),EndpointError);
+ await assert.rejects(call(workspace,B,{action:'role',workspaceId:w,userId:A,role:'admin'}),EndpointError);
+ await assert.rejects(call(workspace,B,{action:'delete',workspaceId:w}),EndpointError);
+ const stock={name:'Rice',category:'Food',unit:'g',quantity:100,minimum:10,comment:'',dailyUse:5};
+ const s=await call(inventory,B,{action:'create',workspaceId:w,stock,operationId:'create-1'});
+ assert.equal((await call(inventory,B,{action:'create',workspaceId:w,stock,operationId:'create-1'})).id,s.id);
+ const add={action:'move',workspaceId:w,id:s.id,kind:'add',amount:40,operationId:'add-1'};
+ await Promise.all([call(inventory,A,add),call(inventory,A,add)]);
+ await call(inventory,B,{action:'move',workspaceId:w,id:s.id,kind:'consume',amount:20,operationId:'consume-1'});
+ assert.equal((await call(inventory,A,{action:'list',workspaceId:w})).stocks[0].quantity,120);
+ await assert.rejects(call(inventory,A,{...add,amount:50}),EndpointError);
+ await assert.rejects(call(inventory,A,{...add,kind:'consume',amount:121,operationId:'negative'}),EndpointError);
+ assert.equal((await call(inventory,A,{action:'history',workspaceId:w,id:s.id})).transactions.length,3);
+ await assert.rejects(call(inventory,C,{action:'list',workspaceId:w}),EndpointError);
+ await assert.rejects(call(inventory,C,{...add,workspaceId:w}),EndpointError);
+ assert.deepEqual((await call(inventory,C,{action:'list',workspaceId:c.workspaceId})).stocks,[]);
+ await call(notes,B,{action:'create',workspaceId:w,title:'Shared',body:'Shared body',visibility:'shared'});
+ await call(notes,B,{action:'create',workspaceId:w,title:'Private',body:'Private body',visibility:'personal'});
+ const n=(await call(notes,A,{action:'list',workspaceId:w})).items;assert.equal(n.length,1);assert.equal(n[0].title,'Shared');
+ await assert.rejects(call(notes,C,{action:'list',workspaceId:w}),EndpointError);
+ const reminder=await call(reminders,B,{action:'create',workspaceId:w,title:'Test reminder',visibility:'shared',dueAt:Math.floor(Date.now()/1000)+60});
+ sqlDb.prepare('UPDATE reminders SET due_at=1 WHERE id=?').run(reminder.id);
+ await task();await task();assert.equal(sent.length,2);assert.deepEqual(sent.map(x=>x.chat_id).sort(),[A,B]);
+ const expired=await call(workspace,A,{action:'invite',workspaceId:w});sqlDb.prepare('UPDATE workspace_invitations SET expires_at=1 WHERE id=?').run(expired.id);
+ await assert.rejects(call(workspace,C,{action:'accept',token:expired.url.split('i_')[1]}),EndpointError);
+ await call(workspace,A,{action:'remove',workspaceId:w,userId:B});await assert.rejects(call(notes,B,{action:'list',workspaceId:w}),EndpointError);
 });
