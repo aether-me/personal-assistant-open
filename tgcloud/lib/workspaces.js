@@ -1,0 +1,59 @@
+import { api } from 'sdk';
+import { all,one,write,fail,changed,id,str,profile,seconds } from './storage.js';
+export async function register(user){
+ const p=profile(user);
+ await write('INSERT INTO users(telegram_id,name,first_name,last_name,username) VALUES(:actor,:name,:first,:last,:username) ON CONFLICT(telegram_id) DO UPDATE SET name=excluded.name,first_name=excluded.first_name,last_name=excluded.last_name,username=excluded.username',p);
+ const u=await one('SELECT telegram_id,name,first_name,last_name,username,status,created_at FROM users WHERE telegram_id=:actor',p);
+ if(u?.status!=='active')fail('Account unavailable');
+ await write("INSERT INTO workspaces(owner_id,kind,personal_key,name) VALUES(:actor,'personal',:key,'Личное') ON CONFLICT(personal_key) DO NOTHING",{...p,key:'user:'+p.actor});
+ const w=await one("SELECT id,name FROM workspaces WHERE personal_key=:key AND owner_id=:actor AND deleted_at IS NULL",{...p,key:'user:'+p.actor});
+ if(!w)fail('Personal workspace unavailable');
+ await write("INSERT INTO members(workspace_id,user_id,role) VALUES(:w,:actor,'owner') ON CONFLICT(workspace_id,user_id) DO NOTHING",{w:w.id,actor:p.actor});
+ await write('INSERT INTO user_settings(user_id,active_workspace) VALUES(:actor,:w) ON CONFLICT(user_id) DO NOTHING',{actor:p.actor,w:w.id});
+ return {user:u,workspaceId:w.id,name:w.name};
+}
+export function access(mode='read',space=':w',actor=':actor'){
+ const member=mode==='owner'?'0':mode==='manage'?"m.role='admin'":mode==='write'?"(m.role='admin' OR (m.role IN ('member','owner') AND m.can_read=1 AND m.can_write=1))":"(m.role='admin' OR (m.role IN ('member','owner') AND m.can_read=1))";
+ return `EXISTS(SELECT 1 FROM workspaces w JOIN users u ON u.telegram_id=${actor} AND u.status='active' LEFT JOIN members m ON m.workspace_id=w.id AND m.user_id=${actor} AND m.revoked_at IS NULL WHERE w.id=${space} AND w.deleted_at IS NULL AND (w.owner_id=${actor} OR (w.kind='shared' AND ${member})))`;
+}
+export async function scope(actor,w,mode='read'){id(w);if(!await one('SELECT id FROM workspaces WHERE id=:w AND '+access(mode),{actor,w}))fail('Access denied');}
+export async function spaces(actor){return all("SELECT w.id,w.name,w.kind,CASE WHEN w.owner_id=:actor THEN 'owner' WHEN m.role='owner' THEN 'member' ELSE m.role END AS role FROM workspaces w LEFT JOIN members m ON m.workspace_id=w.id AND m.user_id=:actor AND m.revoked_at IS NULL WHERE w.deleted_at IS NULL AND (w.owner_id=:actor OR (w.kind='shared' AND m.id IS NOT NULL AND m.can_read=1)) ORDER BY w.kind,w.id",{actor});}
+export async function accept(actor,token){
+ if(!/^[a-f0-9]{48}$/.test(token))fail('Invalid invitation');
+ // The unique member invite_token consumes a token in the same statement as membership creation.
+ const r=await write("INSERT INTO members(workspace_id,user_id,role,invite_token) SELECT i.workspace_id,:actor,'member',i.token FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.kind='shared' AND w.deleted_at IS NULL WHERE i.token=:token AND i.revoked_at IS NULL AND i.expires_at>:now AND "+access('manage','i.workspace_id','i.created_by')+" AND NOT EXISTS(SELECT 1 FROM members used WHERE used.invite_token=i.token) ON CONFLICT(workspace_id,user_id) DO NOTHING",{actor,token,now:seconds()});
+ if(r.rowsAffected!==1)fail('Invitation expired, used or membership already exists');
+ return {ok:true};
+}
+export async function workspaceAction(actor,input){
+ const a=input.action||'list';if(a==='list')return {spaces:await spaces(actor),settings:await one('SELECT timezone,active_workspace FROM user_settings WHERE user_id=:actor',{actor})};
+ if(a==='accept')return accept(actor,input.token);
+ if(a==='create'){
+ const name=str(input.name);const r=await write("INSERT INTO workspaces(owner_id,kind,name) VALUES(:actor,'shared',:name) RETURNING id",{actor,name});
+ const w=r.rows[0].id;await write("INSERT INTO members(workspace_id,user_id,role) VALUES(:w,:actor,'owner') ON CONFLICT(workspace_id,user_id) DO NOTHING",{actor,w});return {id:w};
+ }
+ if(a==='settings'){const timezone=str(input.timezone,80);try{new Intl.DateTimeFormat('en',{timeZone:timezone});}catch{fail('Invalid timezone');}await write('UPDATE user_settings SET timezone=:timezone WHERE user_id=:actor',{actor,timezone});return {ok:true};}
+ const w=id(input.workspaceId),p={actor,w};await scope(actor,w);
+ if(a==='switch'){changed(await write('UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND '+access(),p));return {ok:true};}
+ if(a==='members')return {members:await all("SELECT u.telegram_id AS id,u.name,CASE WHEN w.owner_id=u.telegram_id THEN 'owner' WHEN m.role='owner' THEN 'member' ELSE m.role END AS role FROM workspaces w JOIN users u ON u.telegram_id=w.owner_id OR EXISTS(SELECT 1 FROM members mm WHERE mm.workspace_id=w.id AND mm.user_id=u.telegram_id AND mm.revoked_at IS NULL) LEFT JOIN members m ON m.workspace_id=w.id AND m.user_id=u.telegram_id WHERE w.id=:w AND "+access(),p)};
+ if(a==='rename'){changed(await write('UPDATE workspaces SET name=:name WHERE id=:w AND '+access('manage'),{...p,name:str(input.name)}));return {ok:true};}
+ if(a==='delete'){changed(await write("UPDATE workspaces SET deleted_at=:now WHERE id=:w AND kind='shared' AND "+access('owner'),{...p,now:seconds()}));return {ok:true};}
+ if(a==='leave'){changed(await write('UPDATE members SET revoked_at=:now WHERE workspace_id=:w AND user_id=:actor AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM workspaces WHERE id=:w AND owner_id<>:actor AND kind=\'shared\')',{...p,now:seconds()}));return {ok:true};}
+ if(a==='invite'){
+ await scope(actor,w,'manage');const r=await write("INSERT INTO workspace_invitations(token,workspace_id,created_by,expires_at) SELECT lower(hex(randomblob(24))),:w,:actor,:expires WHERE "+access('manage')+" AND EXISTS(SELECT 1 FROM workspaces WHERE id=:w AND kind='shared') RETURNING id,token,expires_at",{...p,expires:seconds()+86400});if(!r.rows.length)fail('Access denied');
+ const bot=await api.getMe();return {id:r.rows[0].id,url:'https://t.me/'+bot.username+'?start=i_'+r.rows[0].token,expiresAt:r.rows[0].expires_at};
+ }
+ if(a==='invites'){await scope(actor,w,'manage');return {invites:await all('SELECT id,expires_at,revoked_at FROM workspace_invitations WHERE workspace_id=:w AND '+access('manage'),p)};}
+ if(a==='revoke'){changed(await write('UPDATE workspace_invitations SET revoked_at=:now WHERE id=:target AND workspace_id=:w AND '+access('manage'),{...p,target:id(input.id),now:seconds()}));return {ok:true};}
+ if(a==='transfer'){
+ const target=id(input.userId);if(target===actor)fail('Already owner');
+ changed(await write("UPDATE workspaces SET owner_id=:target WHERE id=:w AND kind='shared' AND "+access('owner')+" AND EXISTS(SELECT 1 FROM members WHERE workspace_id=:w AND user_id=:target AND revoked_at IS NULL AND can_read=1)",{...p,target}));return {ok:true};
+ }
+ if(a==='role'||a==='remove'){
+ const target=id(input.userId);if(target===actor)fail('Cannot change own role');
+ const safeguard=" AND EXISTS(SELECT 1 FROM workspaces WHERE id=:w AND owner_id<>:target AND kind='shared') AND ("+access('owner')+" OR ("+access('manage')+" AND role IN ('member','owner')))";
+ if(a==='remove')changed(await write('UPDATE members SET revoked_at=:now WHERE workspace_id=:w AND user_id=:target AND revoked_at IS NULL'+safeguard,{...p,target,now:seconds()}));
+ else{if(!['admin','member'].includes(input.role))fail('Invalid role');await scope(actor,w,'owner');changed(await write('UPDATE members SET role=:role WHERE workspace_id=:w AND user_id=:target AND revoked_at IS NULL AND '+access('owner')+safeguard,{...p,target,role:input.role}));}return {ok:true};
+ }
+ fail('Invalid action');
+}
