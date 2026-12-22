@@ -1,3 +1,1 @@
-{
-  "static": "dist"
-}
+{"static":{"source":"dist","spa":true},"schedules":{"due-reminders":{"task":"dueReminders","cron":"* * * * *","enabled":true}}}

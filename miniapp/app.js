@@ -1,100 +1,69 @@
-const webapp = window.Telegram?.WebApp;
-const $ = selector => document.querySelector(selector);
-const status = $('#status');
-const form = $('#stock-form');
-let workspaceId = null;
-let rows = [];
-let editing = null;
-
-function call(name, input = {}) {
-  return new Promise((resolve, reject) => webapp.Serverless.call(name, input, (error, value) => {
-    if (error) reject(error);
-    else resolve(value);
-  }));
+const tg=window.Telegram?.WebApp;
+const $=s=>document.querySelector(s), view=$('#view'),status=$('#status'),space=$('#space'),dialog=$('#dialog'),form=$('#form');
+let tab='home',workspaces=[],workspaceId=null,user=null,settings={},epoch=0,busy=false;
+const names={home:'Главная',inventory:'Запасы',notes:'Заметки',reminders:'Напоминания',spaces:'Пространства',settings:'Настройки'};
+const units={pcs:'шт.',g:'г',kg:'кг',ml:'мл',l:'л',pack:'уп.'};
+const scale=u=>['kg','l'].includes(u)?1000:1;
+const show=(n,u)=>String((n??0)/scale(u));
+const number=(n,u)=>{const v=Number(n)*scale(u);if(!Number.isFinite(v)||Math.abs(v-Math.round(v))>1e-6)throw Error('Недопустимая точность количества');return Math.round(v);};
+const el=(tag,text,cls)=>{let x=document.createElement(tag);if(text!=null)x.textContent=text;if(cls)x.className=cls;return x;};
+const button=(text,fn,cls)=>{const x=el('button',text,cls);x.type='button';x.onclick=()=>fn();return x;};
+const card=()=>el('article',null,'card');
+const actions=(...buttons)=>{const x=el('div',null,'actions');x.append(...buttons);return x;};
+const empty=text=>el('p',text,'empty');
+const timestamp=n=>new Date(n*1000).toLocaleString('ru-RU');
+const isShared=()=>workspaces.find(w=>w.id===workspaceId)?.kind==='shared';
+const role=()=>workspaces.find(w=>w.id===workspaceId)?.role;
+const canManage=()=>['owner','admin'].includes(role());
+const op=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+function call(name,input={}){return new Promise((resolve,reject)=>{if(!tg?.Serverless?.call)return reject(Error('Откройте приложение в Telegram'));tg.Serverless.call(name,input,(error,value)=>error?reject(error):resolve(value));});}
+function scoped(name,input){return call(name,{...input,workspaceId});}
+function message(text,error=false){status.textContent=text;status.className=error?'error':'';}
+function errorText(e){return e?.message||'Не удалось выполнить запрос. Повторите попытку.';}
+function field(name,label,value='',type='text',options){return {name,label,value,type,options};}
+function modal(title,fields,save,submit='Сохранить'){
+ if(busy)return;$('#dialog-title').textContent=title;$('#fields').replaceChildren();$('#form-error').textContent='';$('#submit').textContent=submit;$('#submit').disabled=false;
+ for(const f of fields){const label=el('label',f.label,'field');let input;
+ if(f.type==='select'){input=el('select');for(const [v,t] of f.options){const option=el('option',t);option.value=v;input.append(option);}}
+ else if(f.type==='textarea'){input=el('textarea');input.maxLength=10000;}
+ else{input=el('input');input.type=f.type;if(f.type==='number'){input.min='0';input.step='any';}input.maxLength=120;}
+ input.name=f.name;input.value=f.value;input.required=f.name!=='comment'&&f.name!=='body';label.append(input);$('#fields').append(label);}
+ form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;$('#submit').disabled=true;$('#cancel').disabled=true;try{await save(Object.fromEntries(new FormData(form)));dialog.close();message('Сохранено');await render();}catch(e){$('#form-error').textContent=errorText(e);}finally{busy=false;$('#submit').disabled=false;$('#cancel').disabled=false;}};
+ dialog.showModal();
 }
-function errorText(error) {
-  return error?.type === 'ENDPOINT_ERROR' ? error.message : 'Не удалось связаться с сервером. Повторите попытку.';
+$('#cancel').onclick=()=>{if(!busy)dialog.close();};dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+async function confirmAction(question,fn){if(busy||!confirm(question))return;busy=true;try{await fn();message('Готово');await render();}catch(e){message(errorText(e),true);}finally{busy=false;}}
+async function refreshSpaces(){
+ const result=await call('workspace',{action:'list'});workspaces=result.spaces;settings=result.settings||{};
+ if(!workspaces.some(w=>w.id===workspaceId))workspaceId=workspaces.find(w=>w.id===settings.active_workspace)?.id??workspaces[0]?.id;
+ space.replaceChildren();for(const w of workspaces){const o=el('option',w.name+(w.kind==='personal'?' · личное':''));o.value=w.id;space.append(o);}space.value=workspaceId;space.disabled=false;
 }
-function render() {
-  const list = $('#stocks');
-  list.replaceChildren();
-  $('#empty').hidden = rows.length > 0;
-  $('#empty').textContent = 'Пока нет запасов. Добавьте первый.';
-  for (const stock of rows) {
-    const item = document.createElement('li');
-    const details = document.createElement('div');
-    const title = document.createElement('strong');
-    title.textContent = stock.name;
-    const caption = document.createElement('small');
-    caption.textContent = `${stock.category} · остаток ${stock.quantity} · ${stock.daysLeft === null ? 'прогноз неизвестен' : `хватит примерно на ${stock.daysLeft} дн.`}`;
-    details.append(title, caption);
-    const edit = document.createElement('button');
-    edit.type = 'button'; edit.className = 'subtle'; edit.textContent = 'Изменить';
-    edit.addEventListener('click', () => {
-      editing = stock;
-      form.elements.name.value = stock.name;
-      form.elements.category.value = stock.category;
-      form.elements.quantity.value = stock.quantity;
-      form.elements.dailyUse.value = stock.dailyUse;
-      $('#form-title').textContent = 'Изменить запас';
-      $('#cancel').hidden = false;
-      $('#remove').hidden = false;
-      form.scrollIntoView({ behavior: 'smooth' });
-    });
-    item.append(details, edit);
-    list.append(item);
-  }
+space.onchange=async()=>{if(busy)return;workspaceId=Number(space.value);try{await scoped('workspace',{action:'switch'});await render();}catch(e){message(errorText(e),true);}};
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{if(busy)return;tab=b.dataset.tab;for(const x of document.querySelectorAll('nav button'))x.classList.toggle('selected',x===b);render();};
+function stockForm(stock){
+ const unit=stock?.unit||'pcs',fields=[field('name','Название',stock?.name),field('category','Категория',stock?.category),field('unit','Единица',unit,'select',Object.entries(units)),field('minimum','Минимальный остаток',show(stock?.minimum,unit),'number'),field('dailyUse','Ожидаемый расход в день',show(stock?.daily_use,unit),'number'),field('comment','Комментарий',stock?.comment||'','textarea')];
+ if(!stock)fields.splice(3,0,field('quantity','Начальное количество','0','number'));
+ const operationId=op();modal(stock?'Редактировать запас':'Добавить запас',fields,async v=>{if(stock&&v.unit!==unit)throw Error('Единицу существующего запаса нельзя менять');const data={...v,quantity:number(v.quantity||0,v.unit),minimum:number(v.minimum,v.unit),dailyUse:number(v.dailyUse,v.unit)};await scoped('inventory',{action:stock?'update':'create',...(stock?{id:stock.id,version:stock.version}:{operationId}),stock:data});});
 }
-async function refresh() {
-  const result = await call('inventory', { action: 'list', workspaceId });
-  rows = result.stocks;
-  render();
+function move(stock,kind){const operationId=op();modal({add:'Пополнение',consume:'Списание',adjust:'Корректировка'}[kind], [field('amount',kind==='adjust'?'Новый остаток':'Количество ('+units[stock.unit]+')','','number'),field('comment','Комментарий','','textarea')],v=>scoped('inventory',{action:'move',id:stock.id,kind,amount:number(v.amount,stock.unit),comment:v.comment,operationId}));}
+async function history(stock){try{const {transactions}=await scoped('inventory',{action:'history',id:stock.id});modal('История: '+stock.name,[],async()=>{},'Закрыть');const div=$('#fields');for(const t of transactions){const r=card();r.append(el('strong',({add:'Пополнение',consume:'Списание',adjust:'Корректировка',initial:'Начальный остаток'}[t.kind]||t.kind)+' · '+show(t.delta,stock.unit)+' '+units[stock.unit]),el('small',timestamp(t.created_at)+' · '+(t.actor||'')+' '+t.comment));div.append(r);}if(!transactions.length)div.append(empty('Операций пока нет.'));}catch(e){message(errorText(e),true);}}
+function stocksUI(rows){
+ view.append(button('Добавить запас',()=>stockForm()));const filter=el('div',null,'filters'),q=el('input'),category=el('select');q.placeholder='Поиск';for(const c of ['Все категории',...new Set(rows.map(r=>r.category))]){const o=el('option',c);category.append(o);}filter.append(q,category);view.append(filter);const list=el('div');view.append(list);
+ function draw(){list.replaceChildren();for(const s of rows.filter(x=>x.name.toLowerCase().includes(q.value.toLowerCase())&&(category.selectedIndex===0||x.category===category.value))){const c=card(),top=el('div',null,'row'),meta=el('div');meta.append(el('strong',s.name),el('small',s.category));top.append(meta,el('div',show(s.quantity,s.unit)+' '+units[s.unit],'amount'));c.append(top,el('small',s.low?'Нужно пополнить':s.daysLeft===null?'Расход пока неизвестен':'Примерно '+s.daysLeft+' дн.',s.low?'low':''));if(s.comment)c.append(el('p',s.comment));c.append(actions(button('+ Пополнить',()=>move(s,'add')),button('− Списать',()=>move(s,'consume'),'secondary')),actions(button('Изменить',()=>stockForm(s),'secondary'),button('Коррекция',()=>move(s,'adjust'),'secondary'),button('История',()=>history(s),'secondary'),button('Удалить',()=>confirmAction('Удалить запас?',()=>scoped('inventory',{action:'delete',id:s.id,version:s.version})),'danger')));list.append(c);}if(!list.children.length)list.append(empty('Запасов пока нет.'));}
+ q.oninput=category.onchange=draw;draw();
 }
-function resetForm() {
-  editing = null; form.reset(); $('#form-title').textContent = 'Добавить запас'; $('#cancel').hidden = true; $('#remove').hidden = true;
-}
-if (!webapp?.Serverless?.call) {
-  status.textContent = 'Откройте приложение через Telegram после развёртывания бота.';
-} else {
-  webapp.ready();
-  try {
-    const space = await call('workspace');
-    workspaceId = space.workspaceId;
-    $('#space').textContent = space.name;
-    await refresh();
-    status.textContent = 'Данные загружены.';
-    $('#save').disabled = $('#refresh').disabled = $('#probe').disabled = false;
-  } catch (error) { status.textContent = errorText(error); }
-}
-$('#refresh').addEventListener('click', async () => {
-  try { await refresh(); status.textContent = 'Данные обновлены.'; }
-  catch (error) { status.textContent = errorText(error); }
-});
-$('#cancel').addEventListener('click', resetForm);
-$('#remove').addEventListener('click', async () => {
-  if (!editing || !window.confirm(`Удалить «${editing.name}»?`)) return;
-  $('#remove').disabled = true;
-  try {
-    await call('inventory', { action: 'delete', workspaceId, id: editing.id, version: editing.version });
-    await refresh(); resetForm(); status.textContent = 'Запас удалён.';
-  } catch (error) { status.textContent = errorText(error); }
-  finally { $('#remove').disabled = false; }
-});
-form.addEventListener('submit', async event => {
-  event.preventDefault();
-  const stock = { name: form.elements.name.value, category: form.elements.category.value,
-    quantity: Number(form.elements.quantity.value), dailyUse: Number(form.elements.dailyUse.value) };
-  $('#save').disabled = true;
-  try {
-    await call('inventory', { action: editing ? 'update' : 'create', workspaceId,
-      ...(editing ? { id: editing.id, version: editing.version } : {}), stock });
-    await refresh(); resetForm(); status.textContent = 'Запас сохранён.';
-  } catch (error) { status.textContent = errorText(error); }
-  finally { $('#save').disabled = false; }
-});
-$('#probe').addEventListener('click', async () => {
-  $('#probe').disabled = true;
-  try { const result = await call('databaseProbe'); $('#probe-result').textContent = `Запись сохранена. Проверок: ${result.visits}.`; }
-  catch (error) { $('#probe-result').textContent = errorText(error); }
-  finally { $('#probe').disabled = false; }
-});
+function contentForm(kind,item){const note=kind==='notes';const fields=[field('title',note?'Заголовок':'Описание',item?.title),note?field('body','Текст',item?.body||'','textarea'):field('due','Дата и время',item?localDate(item.due_at):localDate(Date.now()/1000+3600),'datetime-local')];if(!item)fields.push(field('visibility','Видимость','personal','select',isShared()?[['personal','Личная'],['shared','Общая']]:[['personal','Личная']]));
+ const target=workspaceId;modal(item?'Изменить':note?'Новая заметка':'Новое напоминание',fields,v=>call(kind,{workspaceId:target,action:item?'update':'create',...(item?{id:item.id,version:item.version}:{}),title:v.title,body:v.body,dueAt:note?undefined:Math.floor(new Date(v.due).getTime()/1000),visibility:v.visibility}));}
+function localDate(s){const d=new Date(s*1000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
+function contentUI(kind,items){const note=kind==='notes';view.append(button(note?'Создать заметку':'Создать напоминание',()=>contentForm(kind)));const q=el('input');q.placeholder='Поиск';view.append(q);const list=el('div');view.append(list);function draw(){list.replaceChildren();for(const item of items.filter(x=>(x.title+' '+(x.body||'')).toLowerCase().includes(q.value.toLowerCase()))){const c=card();c.append(el('strong',item.title),el('small',(item.visibility==='personal'?'Личное':'Общее')+' · '+(note?timestamp(item.updated_at):timestamp(item.due_at)+' · '+(item.status==='completed'?'Завершено':item.due_at<Date.now()/1000?'Просрочено':'Ожидает'))));if(note)c.append(el('p',item.body));if(item.author_id===user.telegram_id||(item.visibility==='shared'&&canManage())){let btns=[button('Изменить',()=>contentForm(kind,item),'secondary'),button('Удалить',()=>confirmAction('Удалить?',()=>scoped(kind,{action:'delete',id:item.id,version:item.version})),'danger')];if(!note&&item.status!=='completed')btns.unshift(button('Завершить',()=>confirmAction('Завершить напоминание?',()=>scoped(kind,{action:'complete',id:item.id,version:item.version}))));c.append(actions(...btns));}list.append(c);}if(!list.children.length)list.append(empty('Пока ничего нет.'));}q.oninput=draw;draw();}
+async function spacesUI(){view.append(button('Создать совместное пространство',()=>modal('Новое пространство',[field('name','Название')],async v=>{const r=await call('workspace',{action:'create',name:v.name});workspaceId=r.id;await refreshSpaces();})));
+ for(const w of workspaces){const c=card();c.append(el('strong',w.name),el('small',w.kind==='personal'?'Личное':w.role.toUpperCase()));c.append(actions(button(w.id===workspaceId?'Текущее':'Открыть',async()=>{workspaceId=w.id;space.value=w.id;await scoped('workspace',{action:'switch'});render();},'secondary')));view.append(c);}
+ if(!isShared())return;const {members}=await scoped('workspace',{action:'members'});const c=card();c.append(el('h2','Участники'));for(const m of members){const r=el('div');r.append(el('strong',m.name),el('small',m.role.toUpperCase()));if(canManage()&&m.id!==user.telegram_id&&m.role!=='owner'&&(role()==='owner'||m.role==='member'))r.append(actions(button('Исключить',()=>confirmAction('Исключить участника?',()=>scoped('workspace',{action:'remove',userId:m.id})),'danger'),...(role()==='owner'?[button(m.role==='admin'?'Сделать участником':'Сделать администратором',()=>confirmAction('Изменить роль?',()=>scoped('workspace',{action:'role',userId:m.id,role:m.role==='admin'?'member':'admin'})),'secondary'),button('Передать владение',()=>confirmAction('Передать владение?',()=>scoped('workspace',{action:'transfer',userId:m.id})),'secondary')]:[])));c.append(r);}view.append(c);
+ if(canManage()){view.append(button('Пригласить',async()=>{try{const v=await scoped('workspace',{action:'invite'});modal('Приглашение действует 24 часа',[field('link','Скопируйте ссылку',v.url)],async()=>{},'Закрыть');}catch(e){message(errorText(e),true);}}));const {invites}=await scoped('workspace',{action:'invites'});for(const i of invites.filter(x=>!x.revoked_at&&x.expires_at>Date.now()/1000)){const r=card();r.append(el('small','Приглашение до '+timestamp(i.expires_at)),button('Отозвать',()=>confirmAction('Отозвать приглашение?',()=>scoped('workspace',{action:'revoke',id:i.id})),'secondary'));view.append(r);}view.append(actions(button('Переименовать',()=>modal('Название',[field('name','Название',workspaces.find(w=>w.id===workspaceId).name)],async v=>{await scoped('workspace',{action:'rename',name:v.name});await refreshSpaces();}),'secondary')));}
+ view.append(button(role()==='owner'?'Удалить пространство':'Покинуть пространство',()=>confirmAction('Подтвердите действие. Доступ к данным будет закрыт.',async()=>{await scoped('workspace',{action:role()==='owner'?'delete':'leave'});workspaceId=null;await refreshSpaces();}),'danger'));}
+async function render(){const token=++epoch;view.replaceChildren(el('h1',names[tab]),empty('Загрузка…'));try{
+ let data;if(tab==='inventory')data=await scoped('inventory',{action:'list'});else if(['notes','reminders'].includes(tab))data=await scoped(tab,{action:'list'});else if(tab==='home')data=await Promise.all([scoped('inventory',{action:'list'}),scoped('reminders',{action:'list'}),scoped('notes',{action:'list'})]);else if(tab==='spaces')await refreshSpaces();
+ if(token!==epoch)return;view.replaceChildren(el('h1',names[tab]));
+ if(tab==='inventory')stocksUI(data.stocks);else if(['notes','reminders'].includes(tab))contentUI(tab,data.items);else if(tab==='spaces')await spacesUI();else if(tab==='settings'){const c=card();c.append(el('strong',user.name),el('small',user.username?'@'+user.username:'Telegram'),el('p','Часовой пояс: '+(settings.timezone||'UTC')),button('Часовой пояс устройства',async()=>{try{await call('workspace',{action:'settings',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});await refreshSpaces();render();}catch(e){message(errorText(e),true);}}));view.append(c,el('p','Время напоминания вводится по местному времени устройства.','muted'));}else{const [s,r,n]=data,stats=el('div',null,'stats');for(const [label,value] of [['Запасы',s.stocks.length],['Нужно пополнить',s.stocks.filter(x=>x.low).length],['Напоминания',r.items.filter(x=>x.status==='pending').length],['Заметки',n.items.length]]){const c=card();c.append(el('strong',value),el('small',label));stats.append(c);}view.append(stats,el('h2','Ближайшие напоминания'));for(const x of r.items.filter(x=>x.status==='pending').slice(0,3)){const c=card();c.append(el('strong',x.title),el('small',timestamp(x.due_at)));view.append(c);}view.append(actions(button('Добавить запас',()=>stockForm()),button('Создать заметку',()=>contentForm('notes'),'secondary'),button('Напоминание',()=>contentForm('reminders'),'secondary')));}
+ }catch(e){if(token===epoch){view.replaceChildren(el('h1',names[tab]),empty(errorText(e)),button('Повторить',render));message(errorText(e),true);}}}
+try{if(!tg?.Serverless?.call)throw Error('Откройте приложение через Telegram');document.documentElement.dataset.tg='1';tg.ready();tg.expand?.();const result=await call('workspace');user=result.user;workspaceId=result.settings?.active_workspace??result.workspaceId;await refreshSpaces();message('');await render();}catch(e){message(errorText(e),true);view.replaceChildren(empty('Не удалось подключиться. Откройте приложение через бота.'),button('Повторить',()=>location.reload()));}

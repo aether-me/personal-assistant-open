@@ -1,22 +1,13 @@
-name: Deploy test bot
+name: Legacy deployment disabled
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  deploy:
+  guard:
     runs-on: ubuntu-latest
-    environment: telegram-test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm test && npm run build
-      - run: npm install --no-save @tgcloud/cli@0.2.0
-      - name: Deploy Telegram modules and Mini App
-        run: npx tgcloud push
-        env:
-          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
-      - name: Apply safe migrations
-        run: npx tgcloud migrate --safe
-        env:
-          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+      - run: |
+          echo 'telegram-test now points to the published PA Open Alpha bot.'
+          echo 'Legacy unconditional push and migration disabled; use a reviewed release workflow.'
+          exit 1

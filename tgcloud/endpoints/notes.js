@@ -1,0 +1,1 @@
+import { requireActor } from '../lib/access.js';import { fail } from '../lib/storage.js';import { contentAction } from '../lib/content.js';export default async function(input,ctx){let actor;try{actor=requireActor(ctx);}catch{fail('Unauthorized');}return contentAction('notes',actor,input||{});}

@@ -1,0 +1,50 @@
+name: Alpha test and Telegram preflight
+on:
+  push:
+    branches: [alpha/v0.1.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  preflight:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud-alpha" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Read-only cloud preflight
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          "$CLI" --version
+          "$CLI" --no-pager tasks
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager status
+          "$CLI" --no-pager run tasks/releaseProbe '{}'
+          "$CLI" --no-pager migrate --dry-run --local
