@@ -1,0 +1,136 @@
+{
+  "productionRevision": 6,
+  "completedCohorts": [
+    {
+      "cohort": 10,
+      "batches": 4,
+      "actors": 10,
+      "shared": 2,
+      "ok": 296,
+      "denied": 33,
+      "operations": 329,
+      "concurrent": 26,
+      "integrity": 59,
+      "sql": {
+        "all": 78,
+        "get": 524,
+        "run": 320
+      },
+      "p50": 17,
+      "p95": 52,
+      "max": 76,
+      "wall": 4072
+    },
+    {
+      "cohort": 50,
+      "batches": 20,
+      "actors": 50,
+      "shared": 10,
+      "ok": 1480,
+      "denied": 161,
+      "operations": 1641,
+      "concurrent": 130,
+      "integrity": 291,
+      "sql": {
+        "all": 390,
+        "get": 2620,
+        "run": 1600
+      },
+      "p50": 17,
+      "p95": 53,
+      "max": 1195,
+      "wall": 21688
+    },
+    {
+      "cohort": 100,
+      "users": 100,
+      "spaces": 110,
+      "personal": 100,
+      "shared": 10,
+      "settings": 100,
+      "stocks": 110,
+      "notes": 110,
+      "reminders": 110,
+      "ledger": 120,
+      "members": 120,
+      "invitations": 10,
+      "crossGroupDenials": 1,
+      "due": 0,
+      "deliveries": 0,
+      "successful": 680,
+      "expectedDenials": 11,
+      "operations": 691,
+      "parallelOperations": 20,
+      "integrity": 121,
+      "sql": {
+        "all": 0,
+        "get": 1210,
+        "run": 1010
+      },
+      "p50": 19,
+      "p95": 66,
+      "max": 103,
+      "batchWallMs": 11566,
+      "cleanup": true
+    }
+  ],
+  "partialFull100": [
+    {
+      "cohort": 100,
+      "batches": 12,
+      "actors": 30,
+      "shared": 6,
+      "ok": 888,
+      "denied": 96,
+      "operations": 984,
+      "concurrent": 78,
+      "integrity": 174,
+      "sql": {
+        "all": 234,
+        "get": 1572,
+        "run": 960
+      },
+      "p50": 17,
+      "p95": 54,
+      "max": 2212,
+      "wall": 14420
+    },
+    {
+      "phases": 37,
+      "actors": 65,
+      "shared": 12,
+      "ok": 1896,
+      "denied": 192,
+      "operations": 2088,
+      "concurrent": 156,
+      "integrity": 358,
+      "sql": {
+        "all": 493,
+        "get": 3424,
+        "run": 2045
+      },
+      "p50": 17,
+      "p95": 53,
+      "max": 1185,
+      "wall": 27828
+    }
+  ],
+  "firstAbort": {
+    "actorsCreated": 5,
+    "spacesCreated": 6,
+    "wallLimitMs": 3001,
+    "cleanup": true
+  },
+  "allAttempts": {
+    "syntheticUsers": 260,
+    "workspaces": 302,
+    "cleanup": true
+  },
+  "runs": [
+    51087558290,
+    51087934509,
+    51088786803,
+    51089469165
+  ],
+  "scope": "10/50 full, 100 shortened population + sampled collaboration; no deployment"
+}
