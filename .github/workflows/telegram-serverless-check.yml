@@ -1,0 +1,74 @@
+name: Telegram Serverless connection check
+
+on:
+  push:
+    branches:
+      - ci/telegram-serverless-check
+    paths:
+      - '.github/workflows/telegram-serverless-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-test-connection-check
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Read-only Telegram Serverless check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: telegram-test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install official CLI (pinned version)
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tgcloud-check" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+          "$RUNNER_TEMP/tgcloud-check/node_modules/.bin/tgcloud" --version
+      - name: Verify configured app and authenticated cloud access
+        shell: bash
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          EXPECTED_APP_ID: app9224565110
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          if [[ -z "${TGCLOUD_TOKEN:-}" ]]; then
+            echo "::error::telegram-test environment secret TGCLOUD_TOKEN is missing or unavailable"
+            exit 1
+          fi
+          if [[ "${TGCLOUD_TOKEN%%:*}" != "$EXPECTED_APP_ID" ]]; then
+            echo "::error::Credential does not match the locally linked PA Open app"
+            exit 1
+          fi
+          CLI="$RUNNER_TEMP/tgcloud-check/node_modules/.bin/tgcloud"
+          if ! status_output="$("$CLI" --no-pager status 2>&1)"; then
+            echo "::error::CLI status failed (raw output suppressed)"
+            exit 1
+          fi
+          if ! grep -Eq "^Linked to $EXPECTED_APP_ID([[:space:]]|$)" <<< "$status_output"; then
+            echo "::error::CLI did not report the expected linked app"
+            exit 1
+          fi
+          echo "CLI linked to expected PA Open app: $EXPECTED_APP_ID"
+          echo "Checking authenticated cloud task state (read-only)..."
+          if ! tasks_output="$("$CLI" --no-pager tasks 2>&1)"; then
+            if grep -Eqi 'could not reach|network|connection|timed out|ENOTFOUND' <<< "$tasks_output"; then
+              echo "::error::Telegram cloud connection failed"
+            elif grep -Eqi 'unauthori[sz]ed|invalid token|forbidden|authentication' <<< "$tasks_output"; then
+              echo "::error::Telegram cloud rejected authorization"
+            else
+              echo "::error::Telegram cloud query failed (raw output suppressed)"
+            fi
+            exit 1
+          fi
+          echo "Authenticated Telegram cloud tasks query: OK"
+          echo "No code deployed, no tasks enqueued, no database changes."
