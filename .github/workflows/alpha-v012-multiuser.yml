@@ -1,0 +1,132 @@
+name: Alpha v0.1.2 protected multiuser QA
+on:
+  push:
+    branches: [qa/alpha-v0.1.2-multiuser]
+    paths:
+      - '.github/workflows/alpha-v012-multiuser.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  live:
+    needs: unit
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Verify unchanged production baseline and reserve backup
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/fetch.log"
+          grep -F '19 modules (revision 6)' "$RUNNER_TEMP/fetch.log"
+          "$CLI" --no-pager status | tee "$RUNNER_TEMP/status.log"
+          grep -F 'Working directory clean.' "$RUNNER_TEMP/status.log"
+          grep -F 'Up to date (3 files).' "$RUNNER_TEMP/status.log"
+          "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/preflight.log"
+          grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/preflight.log"
+          "$CLI" --no-pager migrate --dry-run --local | tee "$RUNNER_TEMP/schema.log"
+          grep -F 'No schema changes.' "$RUNNER_TEMP/schema.log"
+          cp tests/backup-cloud.js tgcloud/tasks/backupProbe.js
+          "$CLI" --no-pager run tasks/backupProbe '{}' | tee "$RUNNER_TEMP/backup.log"
+          grep -F 'LIVE_BACKUP_VERIFIED tables=11' "$RUNNER_TEMP/backup.log"
+          rm -- tgcloud/tasks/backupProbe.js
+      - name: Execute 10 then 50 then 100 isolated actors in bounded batches
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          cp tgcloud/lib/storage.js "$RUNNER_TEMP/qa-storage-original.js"
+          node tests/instrument-qa-storage.cjs
+          cp tests/live-multiuser-v012.js tgcloud/tasks/multiuserQA.js
+          : > "$RUNNER_TEMP/qa-metrics.log"
+          current=""
+          run_qa() {
+            "$CLI" --no-pager run tasks/multiuserQA "{run:$GITHUB_RUN_ID,cohort:$1,action:'$2',offset:${3:-0}}" | tee "$RUNNER_TEMP/qa-last.log"
+            grep -E 'QA_(BATCH|COHORT|CLEANUP) \{' "$RUNNER_TEMP/qa-last.log" >> "$RUNNER_TEMP/qa-metrics.log" || true
+          }
+          cleanup() {
+            if [[ -n "$current" ]]; then
+              run_qa "$current" cleanup
+              grep -Fq 'QA_CLEANUP {' "$RUNNER_TEMP/qa-last.log"
+              current=""
+              rm -f -- "$RUNNER_TEMP/qa-active-cohort"
+            fi
+          }
+          on_exit() {
+            code=$?
+            if [[ -n "$current" ]]; then cleanup || echo "::error::QA cleanup requires inspection"; fi
+            exit "$code"
+          }
+          trap on_exit EXIT
+          for cohort in 10 50 100; do
+            run_qa "$cohort" prepare
+            grep -Fq 'QA_PREPARED {' "$RUNNER_TEMP/qa-last.log"
+            current="$cohort"
+            echo "$cohort" > "$RUNNER_TEMP/qa-active-cohort"
+            for (( offset=0; offset<cohort; offset+=5 )); do
+              run_qa "$cohort" batch "$offset"
+              grep -Fq 'QA_BATCH {' "$RUNNER_TEMP/qa-last.log"
+              node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8").match(/QA_BATCH (\{.*\})/);const x=JSON.parse(s[1]);if(x.p95>1500||x.totalMs>20000)throw Error("Conservative performance gate exceeded");' "$RUNNER_TEMP/qa-last.log"
+              sleep 2
+            done
+            run_qa "$cohort" summary
+            grep -Fq 'QA_COHORT {' "$RUNNER_TEMP/qa-last.log"
+            cleanup
+            sleep 3
+          done
+          node tests/aggregate-multiuser.cjs "$RUNNER_TEMP/qa-metrics.log" "$RUNNER_TEMP/qa-report.json"
+      - name: Recover fixture cleanup if needed and verify unchanged cloud
+        if: always()
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          if [[ -f "$RUNNER_TEMP/qa-active-cohort" ]]; then
+            cohort=$(cat "$RUNNER_TEMP/qa-active-cohort")
+            "$CLI" --no-pager run tasks/multiuserQA "{run:$GITHUB_RUN_ID,cohort:$cohort,action:'cleanup'}" | tee "$RUNNER_TEMP/recovery.log"
+            grep -Fq 'QA_CLEANUP {' "$RUNNER_TEMP/recovery.log"
+          fi
+          if [[ -f "$RUNNER_TEMP/qa-storage-original.js" ]]; then cp "$RUNNER_TEMP/qa-storage-original.js" tgcloud/lib/storage.js; fi
+          if [[ -f tgcloud/tasks/multiuserQA.js ]]; then rm -- tgcloud/tasks/multiuserQA.js; fi
+          "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/final-fetch.log"
+          grep -F '19 modules (revision 6)' "$RUNNER_TEMP/final-fetch.log"
+          "$CLI" --no-pager status
+          "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/postflight.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multiuser-aggregate-metrics
+          path: |
+            ${{ runner.temp }}/qa-metrics.log
+            ${{ runner.temp }}/qa-report.json
+          if-no-files-found: ignore
