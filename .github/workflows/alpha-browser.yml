@@ -1,0 +1,30 @@
+name: Alpha mobile browser QA
+on:
+  push:
+    branches: [alpha/v0.1.0]
+    paths:
+      - '.github/workflows/alpha-browser.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/pa-pw" --no-audit --no-fund playwright@1.58.2
+      - run: '"$RUNNER_TEMP/pa-pw/node_modules/.bin/playwright" install chromium'
+      - name: Mobile UI with simulated Telegram SDK
+        run: PW_DIR="$RUNNER_TEMP/pa-pw" node tests/miniapp-browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alpha-mobile-screenshots
+          path: alpha-*.png
+          if-no-files-found: ignore
