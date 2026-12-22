@@ -1,0 +1,90 @@
+name: Alpha v0.1.0 initial release
+on:
+  push:
+    branches: [alpha/v0.1.0]
+    paths:
+      - '.github/workflows/alpha-release.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud-alpha" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Confirm independent empty bot and initialize additive schema
+        shell: bash
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/alpha-fetch.log"
+          grep -F '0 modules (revision 0)' "$RUNNER_TEMP/alpha-fetch.log"
+          "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/alpha-probe.log"
+          grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/alpha-probe.log"
+          grep -F '"tables":[]' "$RUNNER_TEMP/alpha-probe.log"
+          "$CLI" --no-pager migrate --dry-run --local
+          "$CLI" --no-pager push tgcloud/schema.js
+          "$CLI" --no-pager migrate --safe
+          "$CLI" --no-pager migrate --dry-run | tee "$RUNNER_TEMP/migration-final.log"
+          if grep -qi 'out of sync' "$RUNNER_TEMP/migration-final.log"; then exit 1; fi
+      - name: Live SQLite integration tests (synthetic identities only)
+        shell: bash
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          cp tests/live-smoke.js tgcloud/tasks/alphaSmoke.js
+          "$CLI" --no-pager run tasks/alphaSmoke '{}' | tee "$RUNNER_TEMP/alpha-smoke.log"
+          grep -F 'LIVE_ALPHA_SMOKE_PASS' "$RUNNER_TEMP/alpha-smoke.log"
+          rm -- tgcloud/tasks/alphaSmoke.js
+      - name: Publish modules and Mini App
+        shell: bash
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud-alpha/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager push
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager status
+          "$CLI" --no-pager tasks
+          if ! "$CLI" --no-pager webhook sync > "$RUNNER_TEMP/webhook-result.log" 2>&1; then echo "::error::Webhook sync failed"; exit 1; fi
+          echo "Platform-managed webhook synchronized"
+          cp tests/bot-config.js tgcloud/tasks/alphaBotConfig.js
+          "$CLI" --no-pager run tasks/alphaBotConfig '{}' | tee "$RUNNER_TEMP/alpha-config.log"
+          grep -F 'BOT_SETTINGS_VERIFIED' "$RUNNER_TEMP/alpha-config.log"
+          rm -- tgcloud/tasks/alphaBotConfig.js
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error https://app9224565110.tgcloud.ai/ -o "$RUNNER_TEMP/alpha-index.html"
+          grep -q 'Personal Assistant Open' "$RUNNER_TEMP/alpha-index.html"
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error https://app9224565110.tgcloud.ai/app.js -o "$RUNNER_TEMP/alpha-app.js"
+          grep -q 'Serverless' "$RUNNER_TEMP/alpha-app.js"
+          echo "PUBLIC_MINI_APP_HTTP_PASS"

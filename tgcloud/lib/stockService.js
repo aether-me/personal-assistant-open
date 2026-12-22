@@ -5,7 +5,7 @@ const consumed='COALESCE((SELECT SUM(-t.delta) FROM inventory_transactions t WHE
 const units=['pcs','g','kg','ml','l','pack'];
 const key=(actor,w,stock,raw)=>[actor,w,stock,str(raw,80)].join(':');
 function metadata(o){if(!o||!units.includes(o.unit))fail('Invalid unit');return {name:str(o.name),category:str(o.category,40),unit:o.unit,minimum:int(o.minimum??0),comment:str(o.comment??'',500,true),daily:int(o.dailyUse??0)};}
-function normalize(row){const avg=row.consumed30/30||row.daily_use;return {...row,quantity:row.balance,averageDaily:avg,daysLeft:avg>0?Math.ceil(row.balance/avg):null,low:row.balance<=row.minimum};}
+function normalize(row){const duration=Math.max(1,Math.min(30,(seconds()-(row.created_at||0))/86400));const avg=row.consumed30/duration||row.daily_use;return {...row,quantity:row.balance,averageDaily:avg,daysLeft:avg>0?Math.ceil(row.balance/avg):null,low:row.balance<=row.minimum};}
 export async function stockAction(actor,input){
  const a=input.action,w=id(input.workspaceId),p={actor,w,since:seconds()-30*86400};await scope(actor,w,a==='list'||a==='history'?'read':'write');
  if(a==='list')return {stocks:(await all('SELECT s.*,'+balance+' AS balance,'+consumed+' AS consumed30 FROM stocks s WHERE s.workspace_id=:w AND s.deleted_at IS NULL AND '+access()+' ORDER BY s.name LIMIT 500',p)).map(normalize)};
