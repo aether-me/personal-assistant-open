@@ -1,0 +1,148 @@
+name: PA Open 1.0 authorized release
+on:
+  push:
+    branches: [feature/pa-open-1.0]
+    paths: ['.github/workflows/pa-open-v1-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pa-open-alpha-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: telegram-test
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --prefix "$RUNNER_TEMP/tgcloud" --no-audit --no-fund --ignore-scripts @tgcloud/cli@0.3.0
+      - name: Confirm baseline and fresh logical backup
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          [[ "${TGCLOUD_TOKEN%%:*}" == app9224565110 ]]
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          git worktree add --detach "$RUNNER_TEMP/baseline" be491eaa852b5e3a0c2c8ee5adb859e407377b3b
+          (
+            cd "$RUNNER_TEMP/baseline"
+            npm run build
+            "$CLI" --no-pager fetch | tee "$RUNNER_TEMP/fetch.log"
+            grep -F '19 modules (revision 6)' "$RUNNER_TEMP/fetch.log"
+            "$CLI" --no-pager status | tee "$RUNNER_TEMP/baseline-status.log"
+            grep -F 'Working directory clean.' "$RUNNER_TEMP/baseline-status.log"
+            grep -F 'Up to date (3 files).' "$RUNNER_TEMP/baseline-status.log"
+            "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/identity.log"
+            grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/identity.log"
+            "$CLI" --no-pager migrate --dry-run --local | tee "$RUNNER_TEMP/old-schema.log"
+            grep -F 'No schema changes.' "$RUNNER_TEMP/old-schema.log"
+            cp tests/backup-cloud.js tgcloud/tasks/backupProbe.js
+            "$CLI" --no-pager run tasks/backupProbe '{}' | tee "$RUNNER_TEMP/backup.log"
+            grep -F 'LIVE_BACKUP_VERIFIED tables=11' "$RUNNER_TEMP/backup.log"
+            rm -- tgcloud/tasks/backupProbe.js
+          )
+      - name: Apply exact reviewed additive plan only
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager migrate --dry-run --local | tee "$RUNNER_TEMP/plan.log"
+          cat > "$RUNNER_TEMP/expected.txt" <<'EOF'
+          @@ categories: new table @@
+          @@ notes.category_id: new column @@
+          @@ notes.creation_key: new column @@
+          @@ notes.idx_notes_category: new index @@
+          @@ notes.uq_notes_creation: new index @@
+          @@ reminders.creation_key: new column @@
+          @@ reminders.uq_reminders_creation: new index @@
+          @@ stocks.category_id: new column @@
+          @@ stocks.idx_stocks_category: new index @@
+          @@ user_settings.enabled_modules: new column @@
+          @@ user_settings.onboarded_at: new column @@
+          EOF
+          grep '^@@ ' "$RUNNER_TEMP/plan.log" | sort > "$RUNNER_TEMP/actual.txt"
+          sort "$RUNNER_TEMP/expected.txt" > "$RUNNER_TEMP/expected-sorted.txt"
+          diff -u "$RUNNER_TEMP/expected-sorted.txt" "$RUNNER_TEMP/actual.txt"
+          if grep -Ei 'Reason:|Warning:|DROP TABLE|DROP COLUMN|DROP INDEX|DELETE FROM|RENAME TO' "$RUNNER_TEMP/plan.log"; then exit 1; fi
+          "$CLI" --no-pager migrate --safe --local
+          "$CLI" --no-pager migrate --dry-run --local | tee "$RUNNER_TEMP/after-schema.log"
+          grep -F 'No schema changes.' "$RUNNER_TEMP/after-schema.log"
+      - name: Backfill and verify legacy rows and immutable journal
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          cp tests/migrate-v1-cloud.js tgcloud/tasks/v1Backfill.js
+          cp tests/verify-v1-cloud.js tgcloud/tasks/v1Verify.js
+          trap 'rm -f -- tgcloud/tasks/v1Backfill.js tgcloud/tasks/v1Verify.js' EXIT
+          for batch in $(seq 1 12); do
+            "$CLI" --no-pager run tasks/v1Backfill '{}' | tee "$RUNNER_TEMP/backfill.log"
+            if grep -Eq 'V1_BACKFILL processed=[0-9]+ pending=0([^0-9]|$)' "$RUNNER_TEMP/backfill.log"; then break; fi
+          done
+          grep -Eq 'V1_BACKFILL processed=[0-9]+ pending=0([^0-9]|$)' "$RUNNER_TEMP/backfill.log"
+          "$CLI" --no-pager run tasks/v1Verify '{}' | tee "$RUNNER_TEMP/verify.log"
+          grep -F 'V1_DATA_VERIFIED old_tables=11 new_tables=12 ledger_unchanged=true unique_indexes=2 pending=0' "$RUNNER_TEMP/verify.log"
+      - name: Publish reviewed 1.0 and verify static files
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          test ! -f tgcloud/tasks/v1Backfill.js
+          test ! -f tgcloud/tasks/v1Verify.js
+          "$CLI" --no-pager push
+          "$CLI" --no-pager fetch
+          "$CLI" --no-pager status | tee "$RUNNER_TEMP/published-status.log"
+          grep -F 'Working directory clean.' "$RUNNER_TEMP/published-status.log"
+          grep -F 'Up to date (3 files).' "$RUNNER_TEMP/published-status.log"
+          "$CLI" --no-pager migrate --dry-run | tee "$RUNNER_TEMP/live-schema.log"
+          grep -F 'No schema changes.' "$RUNNER_TEMP/live-schema.log"
+          "$CLI" --no-pager status
+          for f in index.html app.js app.css; do
+            path="$f"; if [[ "$f" == index.html ]]; then path=""; fi
+            curl --retry 4 --retry-delay 3 --fail --silent --show-error "https://app9224565110.tgcloud.ai/$path?release=$GITHUB_SHA" -o "$RUNNER_TEMP/$f"
+            cmp "dist/$f" "$RUNNER_TEMP/$f"
+          done
+          echo V1_PUBLISHED_STATIC_VERIFIED
+      - name: Confirm scheduled execution after publication
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
+          start=$(date +%s)
+          for attempt in 1 2 3 4; do
+            "$CLI" --no-pager run tasks/releaseProbe '{}' | tee "$RUNNER_TEMP/heartbeat.log"
+            grep -F '"username":"Open_PersonalAssistant_Bot"' "$RUNNER_TEMP/heartbeat.log"
+            completed=$(sed -nE 's/.*"completedAt":([0-9]+).*/\1/p' "$RUNNER_TEMP/heartbeat.log" | tail -1)
+            if [[ "$completed" =~ ^[0-9]+$ ]] && (( completed >= start )); then echo V1_SCHEDULER_VERIFIED; exit 0; fi
+            sleep 35
+          done
+          echo 'New scheduler heartbeat not confirmed'
+          exit 1
