@@ -16,7 +16,7 @@ let sendFailure=null;const callbacks=[];
 const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){if(sendFailure)throw sendFailure;sent.push(p);return {message_id:sent.length};},async answerCallbackQuery(p){callbacks.push(p);}};
 const memory=new Map();const kv={async set(k,v){memory.set(k,v);},async get(k){return memory.get(k)??null;}};const cache={async incr(k,d){const v=(memory.get(k)||0)+d;memory.set(k,v);return v;}};
 const sdk=new SyntheticModule(['db','EndpointError','BotApiError','api','kv','cache'],function(){this.setExport('db',db);this.setExport('EndpointError',EndpointError);this.setExport('BotApiError',BotApiError);this.setExport('api',api);this.setExport('kv',kv);this.setExport('cache',cache);},{identifier:'sdk'});
-const exportsDb={table,integer:n=>column(n,'INTEGER'),text:n=>column(n,'TEXT'),unique,index,sql};
+const exportsDb={table,integer:n=>column(n,'INTEGER'),text:n=>column(n,'TEXT'),unique,index,uniqueIndex:unique,sql};
 const sdkDb=new SyntheticModule(Object.keys(exportsDb),function(){for(const [k,v] of Object.entries(exportsDb))this.setExport(k,v);},{identifier:'sdk/db'});
 const modules=new Map();
 async function moduleFor(url){if(!modules.has(url))modules.set(url,new SourceTextModule(await readFile(new URL(url),'utf8'),{identifier:url}));return modules.get(url);}
