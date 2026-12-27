@@ -1,3 +1,7 @@
-# Reminders — Alpha 0.1.0
-Official Telegram Serverless documentation (December 8, 2026) confirms tasks and cron schedules. `due-reminders` schedules `dueReminders` every minute in UTC. No external scheduler is required.
-The worker selects due pending reminders, rechecks active space membership and visibility before claiming and sending, and writes a unique (reminder, recipient, version) claim before Bot API send. Success sets sent; ambiguous failure sets unknown and is not retried automatically. This prioritizes no duplicate notifications over guaranteed delivery after a crash. Rescheduling increments version, and completion/deletion gates new sends. Due tasks may start late. Actual Telegram-client delivery requires a real chat that started the bot; automated SQLite tests use synthetic IDs and a fake Bot API only.
+# Напоминания — PA Open 1.0
+
+Встроенный schedule due-reminders запускает dueReminders каждую минуту. Один запуск выбирает до 25 пар reminder–recipient. Для активных, просроченных, видимых записей и действующего членства создаёт уникальный claim (reminder_id, recipient_id, version) до sendMessage, затем повторно проверяет права/версию. Успех — sent, определённая ошибка Bot API — failed, неоднозначная — unknown; неподтверждённый старый claim отображается как unknown. Не отправляет автоматически повторно. Перенос срока создаёт новую версию; завершение/удаление исключают новые отправки.
+
+Текст сообщения содержит название напоминания, пространства и кнопку открытия помощника. Клиент отображает человеческие статусы и совет проверить чат/назначить новое время. Повторы и уведомления по запасам не входят в 1.0. Время на устройстве преобразуется в Unix timestamp, ручной пояс в UI не предлагается.
+
+Реальная доставка Alpha 0.1.1 была подтверждена ранее. Изменённый текст и кнопка 1.0 проверяются локальным Bot API mock; реальная отправка новой версии, задержки очереди и доставка нескольким аккаунтам требуют отдельного тестового окружения. Не утверждаем строго exactly-once или SLA.

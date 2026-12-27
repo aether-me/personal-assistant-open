@@ -1,19 +1,24 @@
-# Personal Assistant Open — Alpha 0.1.1
-Мобильный персональный помощник в Telegram: личные и совместные пространства, запасы, заметки и одноразовые напоминания. Backend, SQLite, Mini App и cron работают на Telegram Serverless.
+# Personal Assistant Open — 1.0.0 (кандидат на релиз)
 
-## Development
-Node.js 22+ (SQLite test runner), `npm test`, `npm run build`. CLI: official `@tgcloud/cli@0.3.0`. Use the separate PA Open bot and an environment secret named TGCLOUD_TOKEN; never commit credentials.
+Личный и семейный помощник в Telegram. Ведите запасы, заметки и одноразовые напоминания в личном или совместном пространстве. Выбирайте нужные разделы и собственные категории.
 
-## Architecture
-`tgcloud/endpoints` accepts only platform-verified Telegram Mini App initData. `lib/workspaces.js` validates actor, membership and permissions. Owner is authoritative on workspace, member rows encode shared access. The inventory ledger applies one conditional INSERT per operation; stock balance is initial quantity plus the sum of ledger changes. Unique operation keys prevent duplicate movements. Notes and reminders scope personal visibility to their author. SQLite FK enforcement and multi-statement transactions are not available in the documented platform; use SQL constraints, single-statement writes and soft deletion. Cron checks due reminders each minute; delivery is claimed before send and ambiguous sends are not automatically retried to avoid duplicates.
+**Production остаётся Alpha 0.1.1, ревизия 6.** Эта ветка не публикует приложение и не использует облачные секреты.
 
-## Alpha limitations
-- One-time bearer invitations expire after 24 hours; used/revoked tokens cannot be reused. A revoked member can rejoin with a fresh one-time invitation as MEMBER. Interrupted acceptance burns the invite safely.
-- Shared workspace deletion is soft; no automatic purge of existing data.
-- Reminders use device-local time converted to UTC; settings store timezone. Telegram does not guarantee precise or exactly-once delivery; ambiguous attempts require a new reminder or reschedule.
-- No AI, devices, payments or external runtime. Real Telegram-client authentication and live notification delivery must be validated before declaring all acceptance criteria passed.
+## Разработка
+Node.js 22+ (включает SQLite для тестов). Из корня репозитория:
 
-See SECURITY.md, DEPLOYMENT.md, BACKUP.md and ALPHA-011-STATUS.md. The test suite uses real local SQLite and synthetic users; it is not proof of actual Telegram accounts or delivery.
+```sh
+npm test
+npm run build
+npm install --prefix .qa-tools --no-audit --no-fund playwright@1.58.2 axe-core@4.10.3
+npx --prefix .qa-tools playwright install chromium webkit
+```
 
-## Release evidence
-[Alpha 0.1.1 CI and deployment](https://github.com/aether-me/personal-assistant-open/actions/runs/51084921621): 17/17 tests, mobile mock SDK browser QA, real SQLite synthetic smoke, verified logical backup of 11 tables, revision 6. [Real delivery acceptance](https://github.com/aether-me/personal-assistant-open/actions/runs/51085329250) is separate from simulated tests.
+Для визуального стенда сохраните три файла miniapp из коммита be491ea в .qa-tools/before, затем запустите `node tests/visual-v1.cjs`. По умолчанию используется Chromium; QA_ENGINES=chromium,webkit проверяет оба движка; QA_SKIP_BASELINE=1 позволяет проверить только новую версию. Стенд локальный, использует исключительно синтетические данные и mock Telegram SDK. Скриншоты находятся в visual-qa/. CI делает это автоматически без секретов.
+
+## Архитектура
+Telegram Serverless, JavaScript, встроенная SQLite, статическая Mini App. Идентификация из проверенного платформой контекста, scoped SQL, append-only журнал запасов, уникальные ключи операций, версии записей, одноразовые приглашения, claim-before-send для напоминаний. Модули можно скрывать без удаления данных. Категории принадлежат пространству; личные записи и их счётчики доступны только автору. Прогноз по заданному расходу.
+
+См. PRODUCT_SPEC.md, SECURITY.md, DEPLOYMENT.md, BACKUP.md, DECISIONS.md, PA-OPEN-1.0-RELEASE-REPORT.md. История реального запуска альфы: ALPHA-011-STATUS.md. Установка отдельного бота требует собственного конфигурационного URL в tgcloud/lib/appConfig.js и согласования с владельцем.
+
+Тесты SQLite и браузерный mock не являются доказательством работы настоящего Telegram-клиента. Реальная приёмка и деплой — отдельно после разрешения.
