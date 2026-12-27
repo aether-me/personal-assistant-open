@@ -58,4 +58,4 @@ jobs:
           CLI="$RUNNER_TEMP/tgcloud/node_modules/.bin/tgcloud"
           "$CLI" --no-pager fetch
           "$CLI" --no-pager migrate --dry-run --local
-          echo V1_PREFLIGHT_COMPLETE
+          echo V1_PREFLIGHT_COMPLETE_ADDITIVE
