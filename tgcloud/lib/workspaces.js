@@ -10,7 +10,7 @@ export async function register(user){
  const w=await one("SELECT id,name FROM workspaces WHERE personal_key=:key AND owner_id=:actor AND deleted_at IS NULL",{...p,key:'user:'+p.actor});
  if(!w)fail('Personal workspace unavailable');
  await write("INSERT INTO members(workspace_id,user_id,role) VALUES(:w,:actor,'owner') ON CONFLICT(workspace_id,user_id) DO NOTHING",{w:w.id,actor:p.actor});
- await write('INSERT INTO user_settings(user_id,active_workspace) VALUES(:actor,:w) ON CONFLICT(user_id) DO NOTHING',{actor:p.actor,w:w.id});
+ await write('INSERT INTO user_settings(user_id,active_workspace,onboarded_at) VALUES(:actor,:w,NULL) ON CONFLICT(user_id) DO NOTHING',{actor:p.actor,w:w.id});
  return {user:u,workspaceId:w.id,name:w.name};
 }
 export function access(mode='read',space=':w',actor=':actor'){
@@ -38,10 +38,18 @@ export async function accept(actor,token){
  if(claim.rowsAffected!==1)fail('Invitation expired, used or membership already exists');
  const r=await write("INSERT INTO members(workspace_id,user_id,role,invite_token) SELECT i.workspace_id,:actor,'member',i.token FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id WHERE i.token=:token AND i.revoked_at=:now AND i.expires_at>:now AND w.kind='shared' AND w.deleted_at IS NULL AND w.owner_id<>:actor AND EXISTS(SELECT 1 FROM users WHERE telegram_id=:actor AND status='active') AND "+access('manage','i.workspace_id','i.created_by')+" ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='member',can_read=1,can_write=1,revoked_at=NULL,invite_token=excluded.invite_token WHERE members.revoked_at IS NOT NULL",p);
  if(r.rowsAffected!==1)fail('Invitation no longer available; request a new link');
- return {ok:true};
+ await write('UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND '+access(),p);
+ return {ok:true,workspaceId:p.w};
 }
+const modules=['inventory','notes','reminders'];
+function preferences(row){if(!row)return row;let enabled;try{enabled=JSON.parse(row.enabled_modules);}catch{}return {...row,enabled_modules:Array.isArray(enabled)&&enabled.length&&enabled.every(x=>modules.includes(x))?[...new Set(enabled)]:modules};}
 export async function workspaceAction(actor,input){
- const a=input.action||'list';if(a==='list'){const list=await spaces(actor),settings=await one('SELECT timezone,active_workspace FROM user_settings WHERE user_id=:actor',{actor});if(settings&&!list.some(x=>x.id===settings.active_workspace)){const personal=list.find(x=>x.kind==='personal');if(personal){await write("UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND NOT "+access('read','user_settings.active_workspace'),{actor,w:personal.id});settings.active_workspace=personal.id;}}return {spaces:list,settings};}
+ const a=input.action||'list';if(a==='list'){const list=await spaces(actor),settings=preferences(await one('SELECT timezone,active_workspace,enabled_modules,onboarded_at FROM user_settings WHERE user_id=:actor',{actor}));if(settings&&!list.some(x=>x.id===settings.active_workspace)){const personal=list.find(x=>x.kind==='personal');if(personal){await write("UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND NOT "+access('read','user_settings.active_workspace'),{actor,w:personal.id});settings.active_workspace=personal.id;}}return {spaces:list,settings};}
+ if(a==='preferences'){
+  const enabled=input.enabledModules;if(!Array.isArray(enabled)||enabled.length<1||enabled.length>3||new Set(enabled).size!==enabled.length||enabled.some(x=>!modules.includes(x)))fail('Invalid modules','INVALID_MODULES');
+  await write('UPDATE user_settings SET enabled_modules=:enabled,onboarded_at=CASE WHEN :done=1 THEN COALESCE(onboarded_at,:now) ELSE onboarded_at END WHERE user_id=:actor',{actor,enabled:JSON.stringify(modules.filter(x=>enabled.includes(x))),done:input.onboarded===true?1:0,now:seconds()});
+  return {ok:true,settings:preferences(await one('SELECT timezone,active_workspace,enabled_modules,onboarded_at FROM user_settings WHERE user_id=:actor',{actor}))};
+ }
  if(a==='preview')return preview(actor,input.token);
  if(a==='accept')return accept(actor,input.token);
  if(a==='create'){

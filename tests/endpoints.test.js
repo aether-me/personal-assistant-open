@@ -10,7 +10,7 @@ const index=(name)=>({on:(...cols)=>({name,cols,unique:false})});
 const unique=(name)=>({on:(...cols)=>({name,cols,unique:true})});
 const table=(name,cols,extra)=>{sqlDb.exec('CREATE TABLE '+name+'('+Object.values(cols).map(c=>c.name+' '+c.type+' '+c.mods.join(' ')).join(',')+')');for(const i of Object.values(extra?.(cols)??{})){sqlDb.exec('CREATE '+(i.unique?'UNIQUE ':'')+'INDEX '+i.name+' ON '+name+'('+i.cols.map(c=>c.name).join(',')+')');}return cols;};
 const db={async all(q,p){return sqlDb.prepare(q).all(p);},async get(q,p){return sqlDb.prepare(q).get(p);},async run(q,p){const st=sqlDb.prepare(q);if(/RETURNING/i.test(q)){const rows=st.all(p);return {rows,rowsAffected:rows.length};}const r=st.run(p);return {rows:[],rowsAffected:Number(r.changes)};}};
-class EndpointError extends Error{}
+class EndpointError extends Error{constructor(message,parameters){super(message);this.parameters=parameters;}}
 class BotApiError extends Error{constructor(code){super('test Bot API error');this.code=code;}}
 let sendFailure=null;const callbacks=[];
 const sent=[];const api={async getMe(){return {username:'test_bot'};},async sendMessage(p){if(sendFailure)throw sendFailure;sent.push(p);return {message_id:sent.length};},async answerCallbackQuery(p){callbacks.push(p);}};
@@ -172,4 +172,41 @@ test('logical snapshot round trip into independent SQLite copy with schema and i
   for(const [name,cols] of Object.entries(columns)){const keys=cols.split(' '),q=copy.prepare('INSERT INTO '+name+'('+keys.join(',')+') VALUES('+keys.map(()=>'?').join(',')+')');for(const r of data[name])q.run(...keys.map(k=>r[k]));assert.deepEqual(copy.prepare('SELECT '+keys.join(',')+' FROM '+name+' ORDER BY '+keys[0]).all().map(r=>({...r})),data[name].slice().sort((a,b)=>a[keys[0]]-b[keys[0]]));}
   assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
  }finally{copy.close();}
+});
+
+test('preferences preserve hidden data and onboarding timestamp; invitation switches active space',async()=>{
+ const A=901,B=902,a=await workspace({},ctx(A));await workspace({},ctx(B));assert.equal(a.settings.onboarded_at,null);
+ for(const enabledModules of [[],['inventory','inventory'],['unknown'],null])await assert.rejects(call(workspace,A,{action:'preferences',enabledModules}),e=>e.parameters.code==='INVALID_MODULES');
+ const first=await call(workspace,A,{action:'preferences',enabledModules:['notes'],onboarded:true});assert.deepEqual(first.settings.enabled_modules,['notes']);assert.ok(first.settings.onboarded_at>0);
+ await call(workspace,A,{action:'preferences',enabledModules:['inventory','notes']});assert.equal((await workspace({},ctx(A))).settings.onboarded_at,first.settings.onboarded_at);
+ const w=(await call(workspace,A,{action:'create',name:'Shared'})).id,inv=await call(workspace,A,{action:'invite',workspaceId:w});await call(workspace,B,{action:'accept',token:inv.url.split('i_')[1]});assert.equal((await workspace({},ctx(B))).settings.active_workspace,w);
+});
+
+test('category lifecycle: scope, kind, normalization, archived references and private counts',async()=>{
+ const categories=await load('../tgcloud/endpoints/categories.js');const A=911,B=912,C=913;const a=await workspace({},ctx(A)),b=await workspace({},ctx(B));await workspace({},ctx(C));const w=(await call(workspace,A,{action:'create',name:'Shared'})).id;
+ const inv=await call(workspace,A,{action:'invite',workspaceId:w});await call(workspace,B,{action:'accept',token:inv.url.split('i_')[1]});
+ const category=(await call(categories,B,{action:'create',workspaceId:w,kind:'stock',name:'  Кофе  '})).category;
+ await assert.rejects(call(categories,A,{action:'create',workspaceId:w,kind:'stock',name:'КОФЕ'}),e=>e.parameters.code==='CATEGORY_EXISTS');
+ const noteCategory=(await call(categories,B,{action:'create',workspaceId:w,kind:'note',name:'Кофе'})).category;
+ const stock={name:'Beans',categoryId:category.id,unit:'g',quantity:100,minimum:0,dailyUse:10,comment:''};
+ for(const [actor,workspaceId,categoryId] of [[A,a.workspaceId,category.id],[B,w,noteCategory.id],[C,w,category.id]])await assert.rejects(call(inventory,actor,{action:'create',workspaceId,stock:{...stock,categoryId},operationId:'bad'}),EndpointError);
+ const {id}=await call(inventory,B,{action:'create',workspaceId:w,stock,operationId:'good'});assert.equal((await call(inventory,A,{action:'list',workspaceId:w})).stocks[0].daysLeft,10);
+ await call(categories,A,{action:'rename',workspaceId:w,kind:'stock',id:category.id,name:'Зёрна'});assert.equal((await call(inventory,A,{action:'list',workspaceId:w})).stocks[0].category,'Зёрна');assert.equal(sqlDb.prepare('SELECT category FROM stocks WHERE id=?').get(id).category,'Зёрна');
+ await call(categories,A,{action:'archive',workspaceId:w,kind:'stock',id:category.id});await assert.rejects(call(inventory,B,{action:'create',workspaceId:w,stock,operationId:'archived'}),EndpointError);
+ assert.ok((await call(inventory,A,{action:'list',workspaceId:w})).stocks[0].category_archived_at);await call(categories,A,{action:'restore',workspaceId:w,kind:'stock',id:category.id});
+ await call(notes,B,{action:'create',workspaceId:w,title:'Private',body:'One\nTwo',visibility:'personal',categoryId:noteCategory.id});
+ assert.equal((await call(categories,A,{action:'list',workspaceId:w,kind:'note'})).categories[0].count,0);assert.equal((await call(categories,B,{action:'list',workspaceId:w,kind:'note'})).categories[0].count,1);
+ await assert.rejects(call(categories,C,{action:'list',workspaceId:w,kind:'note'}),EndpointError);await assert.rejects(call(categories,B,{action:'rename',workspaceId:b.workspaceId,kind:'stock',id:category.id,name:'bad'}),EndpointError);
+ await call(workspace,A,{action:'remove',workspaceId:w,userId:B});await assert.rejects(call(categories,B,{action:'list',workspaceId:w,kind:'stock'}),EndpointError);
+});
+
+test('legacy backfill is resumable and idempotent and preserves inventory ledger',async()=>{
+ const A=921,B=922,a=await workspace({},ctx(A)),b=await workspace({},ctx(B));
+ sqlDb.prepare('UPDATE user_settings SET onboarded_at=-1 WHERE user_id=?').run(A);
+ const insert=sqlDb.prepare('INSERT INTO stocks(workspace_id,category,name,quantity) VALUES(?,?,?,?)');for(const [w,c] of [[a.workspaceId,'Кофе'],[a.workspaceId,' кофе '],[a.workspaceId,'   '],[b.workspaceId,'Кофе']])insert.run(w,c,'Legacy',100);
+ const url=new URL('../tgcloud/lib/migrateV1.js',import.meta.url).href,m=await moduleFor(url);await m.link(link);await m.evaluate();const {backfillV1}=m.namespace;
+ let result;do{result=await backfillV1(2);}while(result.pending);const before=sqlDb.prepare('SELECT id,category_id,category,quantity FROM stocks WHERE workspace_id IN (?,?) ORDER BY id').all(a.workspaceId,b.workspaceId);
+ assert.equal(before[0].category_id,before[1].category_id);assert.equal(before[2].category_id,null);assert.notEqual(before[0].category_id,before[3].category_id);assert.equal(before[0].quantity,100);
+ assert.equal((await backfillV1()).processed,0);assert.deepEqual(sqlDb.prepare('SELECT id,category_id,category,quantity FROM stocks WHERE workspace_id IN (?,?) ORDER BY id').all(a.workspaceId,b.workspaceId),before);
+ assert.ok((await workspace({},ctx(A))).settings.onboarded_at>0);assert.equal((await workspace({},ctx(B))).settings.onboarded_at,null);
 });

@@ -3,6 +3,7 @@
 !.env.example
 .tgcloud/
 node_modules/
+.qa-tools/
 .npm-cache/
 coverage/
 dist/
