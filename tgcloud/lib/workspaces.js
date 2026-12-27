@@ -24,11 +24,11 @@ async function invitation(actor,token){
  if(typeof token!=='string'||!/^[a-f0-9]{48}$/.test(token))fail('Invalid invitation');
  if(await cache.incr('invite-attempt:'+actor,1,{ttl:60})>20)fail('Too many invitation attempts');
  const p={actor,token:invitationDigest(token),now:seconds()};
- const row=await one("SELECT i.id,i.workspace_id,w.name,i.expires_at FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id WHERE i.token=:token AND "+inviteAvailable,p);
+ const row=await one("SELECT i.id,i.workspace_id,w.name,i.expires_at,(SELECT name FROM users WHERE telegram_id=i.created_by) AS inviter_name FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id WHERE i.token=:token AND "+inviteAvailable,p);
  if(!row)fail('Invitation expired, used or membership already exists');
  return {row,p};
 }
-export async function preview(actor,token){const {row}=await invitation(actor,token);return {name:row.name,expiresAt:row.expires_at};}
+export async function preview(actor,token){const {row}=await invitation(actor,token);return {name:row.name,expiresAt:row.expires_at,inviterName:row.inviter_name,role:'member'};}
 export async function accept(actor,token){
  const {row,p}=await invitation(actor,token);p.w=row.workspace_id;
  // Permanently retire a legacy consumed token before replacing a revoked membership.
@@ -38,8 +38,8 @@ export async function accept(actor,token){
  if(claim.rowsAffected!==1)fail('Invitation expired, used or membership already exists');
  const r=await write("INSERT INTO members(workspace_id,user_id,role,invite_token) SELECT i.workspace_id,:actor,'member',i.token FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id WHERE i.token=:token AND i.revoked_at=:now AND i.expires_at>:now AND w.kind='shared' AND w.deleted_at IS NULL AND w.owner_id<>:actor AND EXISTS(SELECT 1 FROM users WHERE telegram_id=:actor AND status='active') AND "+access('manage','i.workspace_id','i.created_by')+" ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='member',can_read=1,can_write=1,revoked_at=NULL,invite_token=excluded.invite_token WHERE members.revoked_at IS NOT NULL",p);
  if(r.rowsAffected!==1)fail('Invitation no longer available; request a new link');
- await write('UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND '+access(),p);
- return {ok:true,workspaceId:p.w};
+ let switched=false;try{switched=(await write('UPDATE user_settings SET active_workspace=:w WHERE user_id=:actor AND '+access(),p)).rowsAffected===1;}catch{/* Membership is already committed; never claim it failed. */}
+ return {ok:true,workspaceId:p.w,switched};
 }
 const modules=['inventory','notes','reminders'];
 function preferences(row){if(!row)return row;let enabled;try{enabled=JSON.parse(row.enabled_modules);}catch{}return {...row,enabled_modules:Array.isArray(enabled)&&enabled.length&&enabled.every(x=>modules.includes(x))?[...new Set(enabled)]:modules};}

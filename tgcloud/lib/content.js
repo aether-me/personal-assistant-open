@@ -10,7 +10,11 @@ export async function contentAction(type,actor,input){
  const title=str(input.title,120),vis=visibility(input.visibility),body=note?str(input.body??'',10000,true):'',due=note?0:int(input.dueAt,seconds()+1,4102444800);
  if(vis==='shared'&&!await one("SELECT id FROM workspaces WHERE id=:w AND kind='shared'",p))fail('Shared content requires shared workspace');
  const category=note?await resolveCategory(actor,w,'note',input):{};
- const r=await write('INSERT INTO '+table+'(workspace_id,author_id,visibility,title,'+(note?'body,category_id':'due_at')+') SELECT :w,:actor,:vis,:title,'+(note?':body,:categoryId':':due')+' WHERE '+access('write')+(note?' AND '+categoryGuard('note'):'')+' RETURNING id',{...p,title,vis,body,due,...category});if(!r.rows.length)fail('Access denied');return {id:r.rows[0].id};
+ const operation=input.operationId===undefined?null:[actor,w,str(input.operationId,80)].join(':');
+ const r=await write('INSERT INTO '+table+'(workspace_id,author_id,visibility,title,creation_key,'+(note?'body,category_id':'due_at')+') SELECT :w,:actor,:vis,:title,:operation,'+(note?':body,:categoryId':':due')+' WHERE '+access('write')+(note?' AND '+categoryGuard('note'):'')+' ON CONFLICT(creation_key) DO NOTHING RETURNING id',{...p,title,vis,body,due,operation,...category});
+ if(r.rows.length)return {id:r.rows[0].id};
+ const previous=operation&&await one('SELECT * FROM '+table+' WHERE creation_key=:operation AND author_id=:actor AND workspace_id=:w AND '+access('write'),{...p,operation});
+ if(!previous)fail('Access denied');if(previous.deleted_at!==null||previous.version!==1||previous.title!==title||previous.visibility!==vis||(note?previous.body!==body||previous.category_id!==category.categoryId:previous.due_at!==due))fail('Operation ID reused with different payload');return {id:previous.id,repeated:true};
  }
  const target=id(input.id),version=id(input.version),where=' WHERE id=:target AND workspace_id=:w AND deleted_at IS NULL AND version=:version AND '+editable+' AND '+access('write');Object.assign(p,{target,version});
  if(a==='delete'){changed(await write('UPDATE '+table+' SET deleted_at=:now,version=version+1'+where,{...p,now:seconds()}));return {ok:true};}

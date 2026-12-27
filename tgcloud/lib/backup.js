@@ -11,8 +11,8 @@ export const columns={
  workspace_invitations:'id token workspace_id created_by expires_at revoked_at',
  stocks:'id workspace_id category category_id name quantity daily_use cycle version deleted_at unit minimum comment created_at creation_key created_by',
  inventory_transactions:'id workspace_id stock_id actor_id delta requested kind comment operation_key created_at',
- notes:'id workspace_id author_id visibility title body category_id version created_at updated_at deleted_at',
- reminders:'id workspace_id author_id visibility title due_at status version created_at deleted_at',
+ notes:'id workspace_id author_id visibility title body category_id creation_key version created_at updated_at deleted_at',
+ reminders:'id workspace_id author_id visibility title due_at status creation_key version created_at deleted_at',
  notification_deliveries:'id reminder_id recipient_id version status created_at message_id'
 };
 export function checksum(s){let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,'0');}

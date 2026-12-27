@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { SourceTextModule,SyntheticModule } from 'node:vm';
-const sqlDb=new DatabaseSync(':memory:');
+let sqlDb=new DatabaseSync(':memory:');
 const column=(name,type)=>({name,type,mods:[],primaryKey(opts){this.mods.push('PRIMARY KEY'+(opts?.autoIncrement?' AUTOINCREMENT':''));return this;},notNull(){this.mods.push('NOT NULL');return this;},unique(){this.mods.push('UNIQUE');return this;},default(v){this.mods.push('DEFAULT '+(typeof v==='string'?"'"+v.replaceAll("'","''")+"'":typeof v==='object'?v.raw:v));return this;}});
 const sql=(chunks,...vals)=>({raw:chunks.reduce((s,x,i)=>s+x+(i<vals.length?vals[i]?.name??vals[i]:''),'')});
 const index=(name)=>({on:(...cols)=>({name,cols,unique:false})});
@@ -209,4 +209,37 @@ test('legacy backfill is resumable and idempotent and preserves inventory ledger
  assert.equal(before[0].category_id,before[1].category_id);assert.equal(before[2].category_id,null);assert.notEqual(before[0].category_id,before[3].category_id);assert.equal(before[0].quantity,100);
  assert.equal((await backfillV1()).processed,0);assert.deepEqual(sqlDb.prepare('SELECT id,category_id,category,quantity FROM stocks WHERE workspace_id IN (?,?) ORDER BY id').all(a.workspaceId,b.workspaceId),before);
  assert.ok((await workspace({},ctx(A))).settings.onboarded_at>0);assert.equal((await workspace({},ctx(B))).settings.onboarded_at,null);
+});
+
+test('lost-response retries for notes and reminders do not duplicate; stale concurrent edits fail',async()=>{
+ const A=931,a=await workspace({},ctx(A)),w=a.workspaceId;
+ for(const api of [notes,reminders]){
+  const input={action:'create',workspaceId:w,title:'Retry safely',visibility:'personal',operationId:'same-op',body:'First\nSecond',dueAt:Math.floor(Date.now()/1000)+3600};
+  const [x,y]=await Promise.all([call(api,A,input),call(api,A,input)]);assert.equal(x.id,y.id);
+  assert.equal((await call(api,A,{action:'list',workspaceId:w})).items.filter(i=>i.id===x.id).length,1);
+  await assert.rejects(call(api,A,{...input,title:'Changed'}),e=>e.parameters.code==='OPERATION_CONFLICT');
+  const edit={...input,action:'update',id:x.id,version:1};const edits=await Promise.allSettled([call(api,A,{...edit,title:'Edit A'}),call(api,A,{...edit,title:'Edit B'})]);
+  assert.equal(edits.filter(x=>x.status==='fulfilled').length,1);assert.equal(edits.filter(x=>x.status==='rejected').length,1);
+  const item=(await call(api,A,{action:'list',workspaceId:w})).items.find(i=>i.id===x.id);assert.equal(item.version,2);assert.ok(['Edit A','Edit B'].includes(item.title));
+  if(api===reminders){await call(api,A,{action:'complete',workspaceId:w,id:x.id,version:2});await assert.rejects(call(api,A,{...edit,version:3}),EndpointError);}
+ }
+});
+
+test('upgrade an actual v0.1.1 schema copy with additive DDL, preserve legacy records and reopen',async()=>{
+ const next=sqlDb,old=new DatabaseSync(':memory:');const tables=['user_settings','stocks','notes','reminders','categories'];
+ const finalColumns=Object.fromEntries(tables.map(t=>[t,next.prepare('PRAGMA table_info('+t+')').all().map(c=>c.name).sort()]));
+ const categoryDDL=next.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='categories' AND sql IS NOT NULL ORDER BY type DESC").all().map(r=>r.sql);
+ sqlDb=old;
+ try{
+  await load('./fixtures/schema-v011.js');
+  old.exec("INSERT INTO users(telegram_id,name) VALUES(941,'Legacy'); INSERT INTO workspaces(id,owner_id,kind,personal_key,name) VALUES(1,941,'personal','user:941','Legacy'); INSERT INTO members(workspace_id,user_id,role) VALUES(1,941,'owner'); INSERT INTO user_settings(user_id,active_workspace) VALUES(941,1); INSERT INTO stocks(id,workspace_id,category,name,quantity,unit) VALUES(1,1,'Кофе','Beans',100,'g'); INSERT INTO inventory_transactions(workspace_id,stock_id,actor_id,delta,requested,kind,operation_key) VALUES(1,1,941,20,20,'add','legacy-operation'); INSERT INTO notes(workspace_id,author_id,visibility,title,body) VALUES(1,941,'personal','Legacy note','Line 1\nLine 2'); INSERT INTO reminders(workspace_id,author_id,visibility,title,due_at) VALUES(1,941,'personal','Legacy reminder',4102444700)");
+  // Expected additive migration; CLI cloud dry-run is a separate pre-deploy gate.
+  old.exec("ALTER TABLE user_settings ADD COLUMN enabled_modules TEXT NOT NULL DEFAULT '[\"inventory\",\"notes\",\"reminders\"]'; ALTER TABLE user_settings ADD COLUMN onboarded_at INTEGER DEFAULT -1; ALTER TABLE stocks ADD COLUMN category_id INTEGER; ALTER TABLE notes ADD COLUMN category_id INTEGER; ALTER TABLE notes ADD COLUMN creation_key TEXT; ALTER TABLE reminders ADD COLUMN creation_key TEXT; CREATE INDEX idx_stocks_category ON stocks(workspace_id,category_id); CREATE INDEX idx_notes_category ON notes(workspace_id,category_id); CREATE UNIQUE INDEX uq_notes_creation ON notes(creation_key); CREATE UNIQUE INDEX uq_reminders_creation ON reminders(creation_key)");
+  for(const sql of categoryDDL)old.exec(sql);
+  for(const t of tables)assert.deepEqual(old.prepare('PRAGMA table_info('+t+')').all().map(c=>c.name).sort(),finalColumns[t]);
+  const m=await moduleFor(new URL('../tgcloud/lib/migrateV1.js',import.meta.url).href);assert.equal((await m.namespace.backfillV1()).pending,0);
+  const a=await workspace({},ctx(941));assert.ok(a.settings.onboarded_at>0);assert.equal(a.settings.active_workspace,1);
+  const s=(await call(inventory,941,{action:'list',workspaceId:1})).stocks[0];assert.equal(s.quantity,120);assert.equal(s.category,'Кофе');assert.equal((await call(inventory,941,{action:'history',workspaceId:1,id:1})).transactions.length,2);
+  assert.equal((await call(notes,941,{action:'list',workspaceId:1})).items[0].body,'Line 1\nLine 2');assert.equal((await call(reminders,941,{action:'list',workspaceId:1})).items[0].title,'Legacy reminder');assert.equal(old.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+ }finally{sqlDb=next;old.close();}
 });
