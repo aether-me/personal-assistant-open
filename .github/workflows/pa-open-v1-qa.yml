@@ -1,0 +1,41 @@
+name: PA Open 1.0 offline QA
+on:
+  push:
+    branches: [feature/pa-open-1.0]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test && npm run build
+      - name: Install browser QA tools only
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pa-pw" --no-audit --no-fund playwright@1.58.2 axe-core@4.10.3
+          "$RUNNER_TEMP/pa-pw/node_modules/.bin/playwright" install --with-deps '${{ matrix.engine }}'
+      - name: Capture the 0.1.1 baseline (no network or real users)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pa-baseline"
+          for file in index.html app.js app.css; do git show be491eaa852b5e3a0c2c8ee5adb859e407377b3b:miniapp/$file > "$RUNNER_TEMP/pa-baseline/$file"; done
+      - name: Run viewport and behavior acceptance
+        run: PW_DIR="$RUNNER_TEMP/pa-pw" BASELINE_DIR="$RUNNER_TEMP/pa-baseline" QA_ENGINES='${{ matrix.engine }}' node tests/visual-v1.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pa-open-1.0-${{ matrix.engine }}-visual-qa
+          path: visual-qa/
+          if-no-files-found: warn

@@ -4,14 +4,15 @@ import { kv } from 'sdk';
 import { one,seconds } from './storage.js';
 export const columns={
  users:'id telegram_id name created_at username first_name last_name status',
- user_settings:'user_id timezone active_workspace',probes:'telegram_id visits',
+ user_settings:'user_id timezone active_workspace enabled_modules onboarded_at',probes:'telegram_id visits',
+ categories:'id workspace_id kind name normalized_name created_by created_at archived_at',
  workspaces:'id owner_id kind personal_key name created_at deleted_at',
  members:'id workspace_id user_id role can_read can_write revoked_at invite_token',
  workspace_invitations:'id token workspace_id created_by expires_at revoked_at',
- stocks:'id workspace_id category name quantity daily_use cycle version deleted_at unit minimum comment created_at creation_key created_by',
+ stocks:'id workspace_id category category_id name quantity daily_use cycle version deleted_at unit minimum comment created_at creation_key created_by',
  inventory_transactions:'id workspace_id stock_id actor_id delta requested kind comment operation_key created_at',
- notes:'id workspace_id author_id visibility title body version created_at updated_at deleted_at',
- reminders:'id workspace_id author_id visibility title due_at status version created_at deleted_at',
+ notes:'id workspace_id author_id visibility title body category_id creation_key version created_at updated_at deleted_at',
+ reminders:'id workspace_id author_id visibility title due_at status creation_key version created_at deleted_at',
  notification_deliveries:'id reminder_id recipient_id version status created_at message_id'
 };
 export function checksum(s){let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,'0');}
@@ -29,7 +30,7 @@ export async function saveSnapshot(){
  for(const [i,part] of parts.entries())await kv.set('pa:backup:'+stamp+':'+i,part,{ttl});
  const read=[];for(let i=0;i<parts.length;i++)read.push(await kv.get('pa:backup:'+stamp+':'+i,{consistent:true}));
  if(read.some(x=>typeof x!=='string')||read.join('')!==payload)throw Error('Backup readback mismatch');
- const manifest={format:1,stamp,parts:parts.length,checksum:checksum(payload),createdAt:seconds(),tables:Object.keys(columns).length};
+ const manifest={format:2,stamp,parts:parts.length,checksum:checksum(payload),createdAt:seconds(),tables:Object.keys(columns).length};
  await kv.set('pa:backup:'+stamp+':manifest',manifest,{ttl});await kv.set('pa:backup:latest',manifest,{ttl});
  return manifest;
 }
