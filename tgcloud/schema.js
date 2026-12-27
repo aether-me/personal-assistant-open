@@ -1,4 +1,4 @@
-import { table, integer, text, unique, index, sql } from 'sdk/db';
+import { table, integer, text, unique, index, uniqueIndex, sql } from 'sdk/db';
 const now = sql`(unixepoch())`;
 export const users = table('users', {
  id: integer('id').primaryKey({autoIncrement:true}), telegramId: integer('telegram_id').notNull().unique(),
@@ -31,10 +31,10 @@ export const inventoryTransactions=table('inventory_transactions',{
 },t=>({scope:index('idx_transactions_scope').on(t.workspaceId,t.stockId)}));
 export const notes=table('notes',{
  id:integer('id').primaryKey({autoIncrement:true}),workspaceId:integer('workspace_id').notNull(),authorId:integer('author_id').notNull(),visibility:text('visibility').notNull(),title:text('title').notNull(),body:text('body').notNull(),categoryId:integer('category_id'),creationKey:text('creation_key'),version:integer('version').notNull().default(1),createdAt:integer('created_at').notNull().default(now),updatedAt:integer('updated_at').notNull().default(now),deletedAt:integer('deleted_at')
-},t=>({scope:index('idx_notes_scope').on(t.workspaceId,t.deletedAt),categoryIndex:index('idx_notes_category').on(t.workspaceId,t.categoryId),creationKey:unique('uq_notes_creation').on(t.creationKey)}));
+},t=>({scope:index('idx_notes_scope').on(t.workspaceId,t.deletedAt),categoryIndex:index('idx_notes_category').on(t.workspaceId,t.categoryId),creationKey:uniqueIndex('uq_notes_creation').on(t.creationKey)}));
 export const reminders=table('reminders',{
  id:integer('id').primaryKey({autoIncrement:true}),workspaceId:integer('workspace_id').notNull(),authorId:integer('author_id').notNull(),visibility:text('visibility').notNull(),title:text('title').notNull(),dueAt:integer('due_at').notNull(),status:text('status').notNull().default('pending'),creationKey:text('creation_key'),version:integer('version').notNull().default(1),createdAt:integer('created_at').notNull().default(now),deletedAt:integer('deleted_at')
-},t=>({scope:index('idx_reminders_scope').on(t.workspaceId,t.deletedAt),due:index('idx_reminders_due').on(t.status,t.dueAt),creationKey:unique('uq_reminders_creation').on(t.creationKey)}));
+},t=>({scope:index('idx_reminders_scope').on(t.workspaceId,t.deletedAt),due:index('idx_reminders_due').on(t.status,t.dueAt),creationKey:uniqueIndex('uq_reminders_creation').on(t.creationKey)}));
 export const notificationDeliveries=table('notification_deliveries',{
  id:integer('id').primaryKey({autoIncrement:true}),reminderId:integer('reminder_id').notNull(),recipientId:integer('recipient_id').notNull(),version:integer('version').notNull(),status:text('status').notNull(),createdAt:integer('created_at').notNull().default(now),messageId:integer('message_id')
 },t=>({dedupe:unique('uq_delivery').on(t.reminderId,t.recipientId,t.version)}));
